@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111318">
+<title>MMA Entrenamientos</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <h1>MMA <span>Entrenamientos</span></h1>
+</header>
+
+<main>
+  <section id="view-hoy" class="view active"></section>
+  <section id="view-plan" class="view"></section>
+  <section id="view-historial" class="view"></section>
+  <section id="view-progreso" class="view"></section>
+  <section id="view-ajustes" class="view"></section>
+</main>
+
+<button id="fab" class="fab" aria-label="Nueva sesión">+</button>
+
+<nav class="tabs">
+  <button data-view="hoy" class="active"><span class="ic">◉</span>Hoy</button>
+  <button data-view="plan"><span class="ic">▦</span>Plan</button>
+  <button data-view="historial"><span class="ic">☰</span>Historial</button>
+  <button data-view="progreso"><span class="ic">▲</span>Progreso</button>
+  <button data-view="ajustes"><span class="ic">⚙</span>Ajustes</button>
+</nav>
+
+<dialog id="dlg-session">
+  <form method="dialog" id="form-session">
+    <h2 id="dlg-title">Nueva sesión</h2>
+    <label>Estado
+      <div class="seg" id="seg-status">
+        <button type="button" data-v="hecha">Hecha</button>
+        <button type="button" data-v="planificada">Planificada</button>
+      </div>
+    </label>
+    <div class="row">
+      <label>Fecha <input type="date" name="date" required></label>
+      <label>Hora <input type="time" name="time"></label>
+    </div>
+    <label>Disciplina <select name="type" required></select></label>
+    <div class="row">
+      <label>Duración (min) <input type="number" name="duration" min="1" max="600" step="1" required></label>
+      <label>Rounds <input type="number" name="rounds" min="0" max="50" step="1"></label>
+    </div>
+    <label class="only-done">Intensidad (RPE) <output id="rpe-out">6</output>
+      <input type="range" name="rpe" min="1" max="10" value="6">
+    </label>
+    <label>Foco / técnicas <input type="text" name="focus" placeholder="Ej: jab-cross-low kick, guardia cerrada"></label>
+    <label>Notas <textarea name="notes" rows="3" placeholder="Cómo te sentiste, qué mejorar, lesiones…"></textarea></label>
+    <div class="actions">
+      <button type="button" class="danger" id="btn-delete">Borrar</button>
+      <span class="sp"></span>
+      <button type="button" class="ghost" id="btn-cancel">Cancelar</button>
+      <button type="submit" class="primary">Guardar</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-weight">
+  <form method="dialog" id="form-weight">
+    <h2>Registrar peso</h2>
+    <div class="row">
+      <label>Fecha <input type="date" name="date" required></label>
+      <label>Peso (kg) <input type="number" name="kg" min="30" max="250" step="0.1" required></label>
+    </div>
+    <div class="actions">
+      <span class="sp"></span>
+      <button type="button" class="ghost" data-close>Cancelar</button>
+      <button type="submit" class="primary">Guardar</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" class="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>
