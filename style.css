@@ -81,3 +81,24 @@ output{color:var(--tx);font-weight:800}
 .small{font-size:13px}
 .types-edit .t-row{display:flex;gap:8px;align-items:center;margin-bottom:6px}
 .types-edit input[type=color]{width:42px;height:38px;padding:2px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chips:empty{display:none}
+.chip{background:var(--card2);border:1px solid var(--line);border-radius:99px;padding:5px 10px;font-size:12px;cursor:pointer;color:var(--tx)}
+.prog{height:14px;background:var(--card2);border-radius:7px;overflow:hidden;margin:8px 0 4px}
+.prog div{height:100%;border-radius:7px;background:var(--ok);transition:width .3s}
+.prog div.over{background:var(--acc)}
+.kc-big{display:flex;align-items:baseline;gap:8px}
+.kc-big b{font-size:30px;font-weight:800}
+.kc-row{display:flex;justify-content:space-between;font-size:13px;color:var(--mut);margin:3px 0}
+.kc-row span:last-child{color:var(--tx)}
+.food{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-top:1px solid var(--line);cursor:pointer}
+.food:first-of-type{border-top:none}
+.food .n{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.food .k{white-space:nowrap;color:var(--mut)}
+.meal-h{display:flex;justify-content:space-between;align-items:center}
+.meal-h b{text-transform:capitalize}
+details.card summary{cursor:pointer;font-weight:700;list-style:none}
+details.card summary::after{content:' ▾';color:var(--mut)}
+details.card[open] summary{margin-bottom:10px}
+details.card form{display:flex;flex-direction:column;gap:10px}
+.warn{background:rgba(244,162,97,.12);border:1px solid rgba(244,162,97,.35);color:var(--warn);border-radius:10px;padding:8px 10px;font-size:13px;margin-top:8px}

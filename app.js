@@ -20,9 +20,9 @@ let db = load();
 function load() {
   try {
     const d = JSON.parse(localStorage.getItem(KEY));
-    if (d && Array.isArray(d.sessions)) return { types: DEFAULT_TYPES, weights: [], goal: 5, ...d };
+    if (d && Array.isArray(d.sessions)) return { types: DEFAULT_TYPES, weights: [], goal: 5, foods: [], profile: {}, ...d };
   } catch (e) { /* vacío */ }
-  return { sessions: [], weights: [], types: DEFAULT_TYPES, goal: 5 };
+  return { sessions: [], weights: [], types: DEFAULT_TYPES, goal: 5, foods: [], profile: {} };
 }
 function save() { localStorage.setItem(KEY, JSON.stringify(db)); }
 const typeOf = id => db.types.find(t => t.id === id) || { id, name: id, color: '#888' };
@@ -53,7 +53,7 @@ function show(v) {
   window.scrollTo(0, 0);
 }
 function render() {
-  ({ hoy: renderHoy, plan: renderPlan, historial: renderHistorial, progreso: renderProgreso, ajustes: renderAjustes })[current]();
+  ({ hoy: renderHoy, plan: renderPlan, comida: renderComida, historial: renderHistorial, progreso: renderProgreso, ajustes: renderAjustes })[current]();
 }
 
 // ---------- componentes ----------
@@ -112,6 +112,7 @@ function renderHoy() {
       <div class="stat"><b>${fmtMin(w.min)}</b><small>Tiempo esta semana</small></div>
       <div class="stat"><b>${streak()}</b><small>Días seguidos entrenando</small></div>
       <div class="stat"><b>${lastW ? lastW.kg + ' kg' : '—'}</b><small>Último peso${lastW ? ' (' + fmtShort(lastW.date) + ')' : ''}</small></div>
+      ${profileOk() ? (() => { const l = dayBudget(t).target - sum(foodsOn(t), 'kcal'); return `<div class="stat" data-goto="comida" style="cursor:pointer"><b>${Math.abs(l)}</b><small>${l >= 0 ? 'kcal restantes hoy' : 'kcal pasado hoy'}</small></div>`; })() : ''}
     </div>
     <h3>Hoy</h3>
     <div id="hoy-list">${todays.map(s => sessItem(s, { check: true })).join('') || '<div class="empty">Nada para hoy. Tocá + para registrar una sesión.</div>'}</div>
@@ -122,6 +123,7 @@ function renderHoy() {
     </div>`;
   bindSess(el);
   $('#btn-weight').onclick = openWeight;
+  $$('[data-goto]', el).forEach(b => b.onclick = () => show(b.dataset.goto));
 }
 
 // ---------- PLAN ----------
@@ -276,6 +278,202 @@ function weightChart() {
   return svgWrap(W, H, out) + `<p class="muted small">Variación: ${diff > 0 ? '+' : ''}${diff} kg</p>`;
 }
 
+// ---------- COMIDA / CALORÍAS ----------
+// MET aproximados (Compendium of Physical Activities) a RPE 5
+const MET = { striking: 7.5, bjj: 7, wrestling: 7, sparring: 8.5, fisico: 5, cardio: 7, movilidad: 2.5 };
+const ACTIVITY = [
+  [1.2, 'Sedentario (oficina, poco movimiento)'],
+  [1.375, 'Liviano (camino bastante)'],
+  [1.55, 'Moderado (trabajo de pie)'],
+  [1.725, 'Alto (trabajo físico pesado)'],
+];
+const RATES = [[0, 'Mantener peso'], [0.25, 'Bajar 0,25 kg/semana (suave)'], [0.5, 'Bajar 0,5 kg/semana (recomendado)'], [0.75, 'Bajar 0,75 kg/semana'], [1, 'Bajar 1 kg/semana (agresivo)']];
+const KCAL_PER_KG = 7700;
+const MEALS = ['desayuno', 'almuerzo', 'merienda', 'cena', 'snack'];
+let foodDay = today();
+
+function weightOn(date) {
+  const ws = db.weights.filter(w => w.date <= date).sort((a, b) => a.date.localeCompare(b.date));
+  return (ws.pop() || db.weights.slice().sort((a, b) => a.date.localeCompare(b.date))[0] || {}).kg;
+}
+function profileOk() { const p = db.profile; return p.sex && p.age && p.height && weightOn(today()); }
+function bmr(kg) {
+  const p = db.profile;
+  return 10 * kg + 6.25 * p.height - 5 * p.age + (p.sex === 'm' ? 5 : -161);
+}
+function trainingKcal(date, kg) {
+  return Math.round(done().filter(s => s.date === date).reduce((a, s) => {
+    const met = MET[s.type] ?? 7;
+    const eff = met * (0.7 + 0.06 * (s.rpe || 5));
+    return a + Math.max(0, eff - 1) * kg * s.duration / 60;
+  }, 0));
+}
+function dayBudget(date) {
+  const kg = weightOn(date);
+  const b = bmr(kg);
+  const base = Math.round(b * (db.profile.activity || 1.2));
+  const train = trainingKcal(date, kg);
+  const deficit = Math.round((db.profile.rate || 0) * KCAL_PER_KG / 7);
+  const floor = db.profile.sex === 'm' ? 1500 : 1200;
+  const target = Math.max(Math.round(b), floor, base + train - deficit);
+  return { kg, bmr: Math.round(b), base, train, deficit, tdee: base + train, target, capped: target > base + train - deficit };
+}
+const foodsOn = d => db.foods.filter(f => f.date === d);
+const sum = (a, k) => a.reduce((x, f) => x + (Number(f[k]) || 0), 0);
+
+function renderComida() {
+  const el = $('#view-comida');
+  const p = db.profile;
+  const prof = `<details class="card" ${profileOk() ? '' : 'open'}><summary>Perfil y objetivo</summary>
+    <form id="form-prof">
+      <div class="row">
+        <label>Sexo <select name="sex"><option value="">—</option><option value="m" ${p.sex === 'm' ? 'selected' : ''}>Hombre</option><option value="f" ${p.sex === 'f' ? 'selected' : ''}>Mujer</option></select></label>
+        <label>Edad <input type="number" name="age" min="12" max="99" value="${p.age || ''}"></label>
+      </div>
+      <div class="row">
+        <label>Altura (cm) <input type="number" name="height" min="120" max="230" value="${p.height || ''}"></label>
+        <label>Peso actual (kg) <input type="number" name="kg" min="30" max="250" step="0.1" value="${weightOn(today()) || ''}"></label>
+      </div>
+      <label>Actividad fuera del entrenamiento <select name="activity">${ACTIVITY.map(([v, l]) => `<option value="${v}" ${Number(p.activity || 1.2) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <div class="row">
+        <label>Peso meta (kg) <input type="number" name="targetKg" min="30" max="250" step="0.1" value="${p.targetKg || ''}"></label>
+        <label>Ritmo <select name="rate">${RATES.map(([v, l]) => `<option value="${v}" ${Number(p.rate ?? 0.5) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      </div>
+      <p class="muted small" style="margin:0">Las calorías del entreno se suman solas cada día según las sesiones que marcás como hechas, así que no las cuentes en la actividad.</p>
+      <button class="btn primary" type="submit">Guardar perfil</button>
+    </form></details>`;
+
+  if (!profileOk()) {
+    el.innerHTML = `<div class="card"><b>Configurá tu perfil</b><p class="muted small">Con sexo, edad, altura y peso calculo tu gasto diario y tu objetivo de calorías.</p></div>${prof}`;
+    bindProfile(el); return;
+  }
+
+  const d = foodDay, B = dayBudget(d), fs = foodsOn(d);
+  const eaten = sum(fs, 'kcal'), prot = sum(fs, 'protein');
+  const left = B.target - eaten;
+  const protTarget = Math.round(B.kg * 2);
+  const pct = Math.min(100, eaten / B.target * 100);
+
+  // resumen 14 días
+  const days = []; for (let i = 13; i >= 0; i--) days.push(addDays(today(), -i));
+  const logged = days.filter(x => foodsOn(x).length);
+  const real = logged.map(x => { const b = dayBudget(x); return { d: x, eaten: sum(foodsOn(x), 'kcal'), tdee: b.tdee }; });
+  const avgDef = real.length ? Math.round(real.reduce((a, r) => a + (r.tdee - r.eaten), 0) / real.length) : 0;
+  const totDef = real.reduce((a, r) => a + (r.tdee - r.eaten), 0);
+
+  let eta = '';
+  if (p.targetKg && p.rate > 0 && B.kg > p.targetKg) {
+    const weeks = (B.kg - p.targetKg) / p.rate;
+    const dt = addDays(today(), Math.round(weeks * 7));
+    eta = `<div class="kc-row"><span>Meta ${p.targetKg} kg</span><span>${parse(dt).toLocaleDateString('es-AR', { day: 'numeric', month: 'short', year: 'numeric' })} (~${Math.ceil(weeks)} semanas)</span></div>`;
+  }
+
+  el.innerHTML = `
+    <div class="weekbar">
+      <button class="btn" id="fd-prev">‹</button>
+      <div class="lbl" style="text-transform:capitalize">${d === today() ? 'Hoy' : fmtDay(d)}</div>
+      <button class="btn" id="fd-next">›</button>
+    </div>
+    <div class="card">
+      <div class="kc-big"><b>${left >= 0 ? left : -left}</b><span class="muted">${left >= 0 ? 'kcal restantes' : 'kcal pasado del objetivo'}</span></div>
+      <div class="prog"><div class="${left < 0 ? 'over' : ''}" style="width:${pct}%"></div></div>
+      <div class="kc-row"><span>Consumido</span><span>${eaten} / ${B.target} kcal</span></div>
+      <div class="kc-row"><span>Proteína</span><span>${prot} / ${protTarget} g</span></div>
+      <h3>Cómo se calcula</h3>
+      <div class="kc-row"><span>Metabolismo basal</span><span>${B.bmr} kcal</span></div>
+      <div class="kc-row"><span>Gasto diario sin entrenar</span><span>${B.base} kcal</span></div>
+      <div class="kc-row"><span>Entrenamiento del día</span><span>+${B.train} kcal</span></div>
+      <div class="kc-row"><span>Déficit objetivo</span><span>−${B.deficit} kcal</span></div>
+      ${eta}
+      ${B.capped ? `<div class="warn">El objetivo quedó en el mínimo seguro (${B.target} kcal). Bajá el ritmo de déficit para no comer por debajo de tu metabolismo basal.</div>` : ''}
+    </div>
+    ${MEALS.map(m => { const mf = fs.filter(f => f.meal === m); return `<div class="card">
+      <div class="meal-h"><b>${m}</b><span class="muted small">${sum(mf, 'kcal')} kcal</span></div>
+      ${mf.map(f => `<div class="food" data-food="${f.id}"><span class="n">${esc(f.name)}</span><span class="k">${f.kcal} kcal${f.protein ? ' · ' + f.protein + ' g P' : ''}</span></div>`).join('')}
+      <button class="add-day" data-meal="${m}" style="margin-top:6px">+ Agregar</button></div>`; }).join('')}
+    <div class="card"><h3 style="margin-top:0">Últimos 14 días</h3>${kcalChart(days)}
+      <div class="legend"><span><i style="background:#2ec27e"></i>Consumido (en déficit)</span><span><i style="background:#e63946"></i>Consumido (en superávit)</span><span><i style="background:#ffd43b"></i>Gasto estimado</span></div>
+      <div class="kc-row" style="margin-top:10px"><span>Días registrados</span><span>${logged.length} de 14</span></div>
+      <div class="kc-row"><span>Déficit promedio</span><span>${avgDef} kcal/día</span></div>
+      <div class="kc-row"><span>Grasa estimada perdida</span><span>${(totDef / KCAL_PER_KG).toFixed(2)} kg</span></div>
+    </div>
+    ${prof}`;
+  $('#fd-prev').onclick = () => { foodDay = addDays(foodDay, -1); renderComida(); };
+  $('#fd-next').onclick = () => { foodDay = addDays(foodDay, 1); renderComida(); };
+  $$('[data-meal]', el).forEach(b => b.onclick = () => openFood(null, { date: d, meal: b.dataset.meal }));
+  $$('[data-food]', el).forEach(r => r.onclick = () => openFood(db.foods.find(f => f.id === r.dataset.food)));
+  bindProfile(el);
+}
+function bindProfile(el) {
+  const f = $('#form-prof', el);
+  f.onsubmit = e => {
+    e.preventDefault();
+    db.profile = {
+      sex: f.sex.value, age: Number(f.age.value) || null, height: Number(f.height.value) || null,
+      activity: Number(f.activity.value), targetKg: Number(f.targetKg.value) || null, rate: Number(f.rate.value),
+    };
+    const kg = Number(f.kg.value);
+    if (kg && kg !== weightOn(today())) {
+      db.weights = db.weights.filter(w => w.date !== today());
+      db.weights.push({ id: uid(), date: today(), kg });
+    }
+    save(); renderComida(); toast('Perfil guardado');
+  };
+}
+function kcalChart(days) {
+  const W = 600, H = 190, padL = 38, padB = 20, gap = 5;
+  const bw = (W - padL - gap * (days.length - 1)) / days.length;
+  const data = days.map(d => ({ d, eaten: sum(foodsOn(d), 'kcal'), tdee: dayBudget(d).tdee }));
+  const max = Math.max(2000, ...data.map(x => Math.max(x.eaten, x.tdee))) * 1.05;
+  const y = v => H - padB - v / max * (H - padB - 10);
+  let out = `<text x="0" y="14" fill="#8f97a8" font-size="10">${Math.round(max)}</text><line x1="${padL}" x2="${W}" y1="${H - padB}" y2="${H - padB}" stroke="#2e333f"/>`;
+  data.forEach((x, i) => {
+    const X = padL + i * (bw + gap);
+    if (x.eaten) out += `<rect x="${X}" y="${y(x.eaten)}" width="${bw}" height="${H - padB - y(x.eaten)}" fill="${x.eaten <= x.tdee ? '#2ec27e' : '#e63946'}" rx="2"><title>${fmtShort(x.d)}: ${x.eaten} kcal</title></rect>`;
+    out += `<line x1="${X}" x2="${X + bw}" y1="${y(x.tdee)}" y2="${y(x.tdee)}" stroke="#ffd43b" stroke-width="2.5"><title>Gasto ${x.tdee}</title></line>`;
+    if (i % 2 === 0) out += `<text x="${X + bw / 2}" y="${H - 4}" fill="#8f97a8" font-size="10" text-anchor="middle">${parse(x.d).getDate()}</text>`;
+  });
+  return svgWrap(W, H, out);
+}
+
+const dlgF = $('#dlg-food'), formF = $('#form-food');
+let editingFood = null;
+function guessMeal() { const h = new Date().getHours(); return h < 11 ? 'desayuno' : h < 15 ? 'almuerzo' : h < 19 ? 'merienda' : 'cena'; }
+function recentFoods() {
+  const m = new Map();
+  db.foods.slice().reverse().forEach(f => { const k = f.name.toLowerCase(); if (!m.has(k)) m.set(k, { ...f, n: 0 }); m.get(k).n++; });
+  return [...m.values()].sort((a, b) => b.n - a.n).slice(0, 10);
+}
+function openFood(f, opts = {}) {
+  editingFood = f;
+  const rec = recentFoods();
+  $('#food-list').innerHTML = rec.map(r => `<option value="${esc(r.name)}">`).join('');
+  $('#food-chips').innerHTML = f ? '' : rec.map((r, i) => `<button type="button" class="chip" data-r="${i}">${esc(r.name)} · ${r.kcal}</button>`).join('');
+  $$('#food-chips .chip').forEach(c => c.onclick = () => { const r = rec[c.dataset.r]; formF.name.value = r.name; formF.kcal.value = r.kcal; formF.protein.value = r.protein || ''; });
+  formF.date.value = f ? f.date : (opts.date || today());
+  formF.meal.value = f ? f.meal : (opts.meal || guessMeal());
+  formF.name.value = f ? f.name : ''; formF.kcal.value = f ? f.kcal : ''; formF.protein.value = f && f.protein ? f.protein : '';
+  $('#food-title').textContent = f ? 'Editar comida' : 'Agregar comida';
+  $('#food-delete').style.visibility = f ? 'visible' : 'hidden';
+  dlgF.showModal();
+}
+formF.name.onchange = () => {
+  const r = recentFoods().find(x => x.name.toLowerCase() === formF.name.value.trim().toLowerCase());
+  if (r && !formF.kcal.value) { formF.kcal.value = r.kcal; formF.protein.value = r.protein || ''; }
+};
+formF.onsubmit = e => {
+  e.preventDefault();
+  const data = { date: formF.date.value, meal: formF.meal.value, name: formF.name.value.trim(), kcal: Math.round(Number(formF.kcal.value) || 0), protein: Math.round(Number(formF.protein.value) || 0) };
+  if (editingFood) Object.assign(editingFood, data); else db.foods.push({ id: uid(), ...data });
+  foodDay = data.date;
+  save(); dlgF.close(); render(); toast('Comida guardada');
+};
+$('[data-close]', dlgF).onclick = () => dlgF.close();
+$('#food-delete').onclick = () => {
+  if (!editingFood || !confirm('¿Borrar esta comida?')) return;
+  db.foods = db.foods.filter(f => f !== editingFood); save(); dlgF.close(); render();
+};
+
 // ---------- AJUSTES ----------
 function renderAjustes() {
   const el = $('#view-ajustes');
@@ -317,12 +515,12 @@ function renderAjustes() {
       const d = JSON.parse(await f.text());
       if (!Array.isArray(d.sessions)) throw new Error();
       if (!confirm(`Importar ${d.sessions.length} sesiones? Reemplaza los datos actuales.`)) return;
-      db = { types: DEFAULT_TYPES, weights: [], goal: 5, ...d }; save(); toast('Backup importado'); renderAjustes();
+      db = { types: DEFAULT_TYPES, weights: [], goal: 5, foods: [], profile: {}, ...d }; save(); toast('Backup importado'); renderAjustes();
     } catch { toast('Archivo inválido'); }
   };
   $('#wipe').onclick = () => {
-    if (!confirm('¿Borrar TODAS las sesiones y pesos? No se puede deshacer.')) return;
-    db = { sessions: [], weights: [], types: db.types, goal: db.goal }; save(); renderAjustes(); toast('Datos borrados');
+    if (!confirm('¿Borrar TODAS las sesiones, pesos y comidas? No se puede deshacer.')) return;
+    db = { sessions: [], weights: [], foods: [], types: db.types, goal: db.goal, profile: db.profile }; save(); renderAjustes(); toast('Datos borrados');
   };
 }
 
@@ -371,7 +569,7 @@ $('#btn-delete').onclick = () => {
   db.sessions = db.sessions.filter(s => s !== editing);
   save(); dlg.close(); render(); toast('Sesión borrada');
 };
-$('#fab').onclick = () => openSession(null, current === 'plan' ? { date: today() > planWeek && today() <= addDays(planWeek, 6) ? today() : planWeek, status: 'planificada' } : {});
+$('#fab').onclick = () => current === 'comida' ? openFood(null, { date: foodDay }) : openSession(null, current === 'plan' ? { date: today() > planWeek && today() <= addDays(planWeek, 6) ? today() : planWeek, status: 'planificada' } : {});
 
 // ---------- diálogo peso ----------
 const dlgW = $('#dlg-weight'), formW = $('#form-weight');
