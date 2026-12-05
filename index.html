@@ -8,7 +8,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="style.css?v=3">
+<link rel="stylesheet" href="style.css?v=4">
 </head>
 <body>
 <header class="top">
@@ -95,8 +95,10 @@
         <option value="merienda">Merienda</option><option value="cena">Cena</option><option value="snack">Snack</option>
       </select></label>
     </div>
-    <label>Alimento <input type="text" name="name" list="food-list" placeholder="Ej: 200 g pollo + arroz" required></label>
+    <label>Alimento <input type="text" name="name" list="food-list" placeholder="Ej: 200 g pollo, 1 taza de arroz, 2 huevos" required></label>
     <datalist id="food-list"></datalist>
+    <button type="button" class="btn sm" id="food-ai" style="align-self:flex-start">✦ Calcular kcal con IA</button>
+    <div id="food-ai-out" class="muted small"></div>
     <div class="row">
       <label>Calorías (kcal) <input type="number" name="kcal" min="0" max="10000" step="1" required></label>
       <label>Proteína (g) <input type="number" name="protein" min="0" max="500" step="1"></label>
@@ -111,6 +113,6 @@
 </dialog>
 
 <div id="toast" class="toast"></div>
-<script src="app.js?v=3"></script>
+<script src="app.js?v=4"></script>
 </body>
 </html>

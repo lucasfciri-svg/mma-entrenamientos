@@ -455,6 +455,8 @@ function openFood(f, opts = {}) {
   formF.meal.value = f ? f.meal : (opts.meal || guessMeal());
   formF.name.value = f ? f.name : (opts.name || ''); formF.kcal.value = f ? f.kcal : (opts.kcal ?? ''); formF.protein.value = f && f.protein ? f.protein : (opts.protein || '');
   $('#food-title').textContent = f ? 'Editar comida' : 'Agregar comida';
+  $('#food-ai-out').textContent = '';
+  $('#food-ai').style.display = aiKey() ? '' : 'none';
   $('#food-delete').style.visibility = f ? 'visible' : 'hidden';
   dlgF.showModal();
 }
@@ -470,6 +472,33 @@ formF.onsubmit = e => {
   save(); dlgF.close(); render(); toast('Comida guardada');
 };
 $('[data-close]', dlgF).onclick = () => dlgF.close();
+async function aiEstimate(text) {
+  const j = await aiFetch('chat/completions', { method: 'POST', body: JSON.stringify({ model: aiModel(), response_format: { type: 'json_object' }, messages: [
+    { role: 'system', content: 'Sos un nutricionista. Estimá calorías y proteína de lo que comió el usuario usando valores nutricionales estándar (alimentos argentinos comunes). Si falta la cantidad, asumí una porción típica e indicala en el detalle. Respondé SOLO un JSON: {"items":[{"alimento":"200 g pechuga de pollo cocida","kcal":330,"proteina":62}],"kcal":0,"proteina":0} con los totales sumados.' },
+    { role: 'user', content: text },
+  ] }) });
+  const raw = j.choices?.[0]?.message?.content || '';
+  const m = raw.match(/\{[\s\S]*\}/);
+  if (!m) throw new Error('La IA no devolvió un cálculo válido');
+  const r = JSON.parse(m[0]);
+  const items = Array.isArray(r.items) ? r.items : [];
+  const kcal = Math.round(Number(r.kcal) || items.reduce((a, i) => a + (Number(i.kcal) || 0), 0));
+  const protein = Math.round(Number(r.proteina) || items.reduce((a, i) => a + (Number(i.proteina) || 0), 0));
+  return { items, kcal, protein };
+}
+$('#food-ai').onclick = async () => {
+  const out = $('#food-ai-out'), btn = $('#food-ai');
+  const text = formF.name.value.trim();
+  if (!aiKey()) { out.textContent = 'Primero conectá tu clave de OpenAI en Ajustes.'; return; }
+  if (!text) { out.textContent = 'Escribí en "Alimento" qué comiste y cuánto (ej: 200 g pollo, 1 taza de arroz).'; formF.name.focus(); return; }
+  btn.disabled = true; out.textContent = 'Calculando…';
+  try {
+    const r = await aiEstimate(text);
+    formF.kcal.value = r.kcal; formF.protein.value = r.protein;
+    out.innerHTML = r.items.map(i => `• ${esc(i.alimento)}: ${Math.round(i.kcal)} kcal · ${Math.round(i.proteina || 0)} g P`).join('<br>') + `<br><b style="color:var(--tx)">Total aprox: ${r.kcal} kcal · ${r.protein} g proteína</b>`;
+  } catch (e) { out.textContent = e.message === 'Failed to fetch' ? 'No me pude conectar con OpenAI.' : e.message; }
+  btn.disabled = false;
+};
 $('#food-delete').onclick = () => {
   if (!editingFood || !confirm('¿Borrar esta comida?')) return;
   db.foods = db.foods.filter(f => f !== editingFood); save(); dlgF.close(); render();
@@ -487,6 +516,7 @@ const QUICK = [
   'Snack pre-entreno para dentro de 1 hora',
   'Armame las comidas de mañana para cumplir el déficit',
   '¿Cómo vengo con el déficit y la proteína esta semana?',
+  'Calcular kcal de: ',
   'Tengo en la heladera: ',
 ];
 
@@ -510,6 +540,7 @@ function aiContext() {
 function aiSystem() {
   return `Sos un coach de MMA y nutricionista deportivo. Hablás en español rioplatense (voseo), directo y práctico, con respuestas cortas.
 Usá los datos del usuario para personalizar todo. Priorizá proteína alta, comida real y fácil de conseguir en Argentina. Respetá el objetivo de calorías del día; no recomiendes bajar de su metabolismo basal ni cortes de peso peligrosos (deshidratación extrema, etc.). Si algo es médico, sugerí consultar a un profesional.
+Cuando el usuario te pase alimentos con cantidades (o te pida calcular calorías), estimá kcal y proteína por ingrediente con valores nutricionales estándar (si no da cantidad, asumí una porción típica y aclaralo), mostrá el desglose en lista y el total, y agregá el bloque receta de abajo con el total.
 Cuando des una receta: título, ingredientes con cantidades en gramos, pasos cortos y el total de kcal y proteína. Al final de CADA receta agregá un bloque exactamente así (una línea JSON):
 \`\`\`receta
 {"nombre":"...","kcal":123,"proteina":45,"comida":"desayuno|almuerzo|merienda|cena|snack"}
