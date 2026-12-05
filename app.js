@@ -20,9 +20,9 @@ let db = load();
 function load() {
   try {
     const d = JSON.parse(localStorage.getItem(KEY));
-    if (d && Array.isArray(d.sessions)) return { types: DEFAULT_TYPES, weights: [], goal: 5, foods: [], profile: {}, chat: [], events: [], ...d };
+    if (d && Array.isArray(d.sessions)) return { types: DEFAULT_TYPES, weights: [], goal: 5, foods: [], profile: {}, chat: [], events: [], journal: [], ...d };
   } catch (e) { /* vacío */ }
-  return { sessions: [], weights: [], types: DEFAULT_TYPES, goal: 5, foods: [], profile: {}, chat: [], events: [] };
+  return { sessions: [], weights: [], types: DEFAULT_TYPES, goal: 5, foods: [], profile: {}, chat: [], events: [], journal: [] };
 }
 function save() { localStorage.setItem(KEY, JSON.stringify(db)); }
 const typeOf = id => db.types.find(t => t.id === id) || { id, name: id, color: '#888' };
@@ -108,7 +108,7 @@ function renderHoy() {
   const todays = db.sessions.filter(s => s.date === t).sort(sortSess);
   const next = db.sessions.filter(s => s.status === 'planificada' && s.date > t).sort(sortSess).slice(0, 5);
   const lastW = db.weights.slice().sort((a, b) => a.date.localeCompare(b.date)).pop();
-  const fight = nextFight(), recs = generalRecs();
+  const fight = nextFight(), recs = [...journalRecs(), ...generalRecs()], jt = journalOn(t);
   el.innerHTML = `
     <h2 style="text-transform:capitalize">${fmtDay(t)}</h2>
     <div class="stats">
@@ -120,6 +120,8 @@ function renderHoy() {
     </div>
     ${fight && fightStatus(fight).dW <= 14 ? fightCard(fight, { compact: true }) : ''}
     ${recs.length ? `<h3>Recomendaciones</h3><div class="card">${recsHtml(recs.slice(0, 4))}</div>` : ''}
+    <h3>Diario de hoy</h3>
+    ${jt ? journalItem(jt, { date: false }) : '<div class="card jempty"><span class="muted small">¿Cómo te sentiste hoy? Energía, sueño, molestias y lo que aprendiste.</span><button class="btn primary sm" id="j-open">Anotar</button></div>'}
     <h3>Hoy</h3>
     <div id="hoy-list">${todays.map(s => sessItem(s, { check: true })).join('') || '<div class="empty">Nada para hoy. Tocá + para registrar una sesión.</div>'}</div>
     <h3>Próximas planificadas</h3>
@@ -129,6 +131,8 @@ function renderHoy() {
     </div>`;
   bindSess(el);
   $('#btn-weight').onclick = openWeight;
+  $$('[data-j]', el).forEach(x => x.onclick = () => openJournal(t));
+  $('#j-open') && ($('#j-open').onclick = () => openJournal(t));
   $$('[data-goto]', el).forEach(b => b.onclick = () => show(b.dataset.goto));
 }
 
@@ -177,21 +181,36 @@ function renderPlan() {
 }
 
 // ---------- HISTORIAL ----------
-let histType = '', histRange = '30';
+let histType = '', histRange = '30', histMode = 'sesiones';
 function renderHistorial() {
   const el = $('#view-historial');
   const from = histRange === 'all' ? '0000' : addDays(today(), -Number(histRange));
+  const modeBar = `<div class="seg" style="margin-bottom:12px">${[['sesiones', 'Sesiones'], ['diario', 'Diario']].map(([v, l]) => `<button type="button" data-hm="${v}" class="${histMode === v ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+  const rangeSel = `<select id="h-range">${[['7', '7 días'], ['30', '30 días'], ['90', '90 días'], ['365', '1 año'], ['all', 'Todo']].map(([v, l]) => `<option value="${v}" ${v === histRange ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+  if (histMode === 'diario') {
+    const js = db.journal.filter(j => j.date >= from).sort((a, b) => b.date.localeCompare(a.date));
+    const avg = k => { const v = js.filter(j => j[k]).map(j => j[k]); return v.length ? (v.reduce((a, b) => a + b, 0) / v.length).toFixed(1) : '—'; };
+    el.innerHTML = `${modeBar}<div class="filters">${rangeSel}<button class="btn primary" id="j-new">+ Entrada</button></div>
+      ${js.length ? `<p class="muted small">${js.length} entradas · promedio ⚡ ${avg('energy')} · 🙂 ${avg('mood')} · 🔥 ${avg('motivation')} · 😴 ${avg('sleep')} h</p>` : ''}
+      ${js.map(j => journalItem(j)).join('') || '<div class="empty">Sin entradas en este período. Anotá cómo te sentís después de entrenar.</div>'}`;
+    $$('[data-hm]', el).forEach(b => b.onclick = () => { histMode = b.dataset.hm; renderHistorial(); });
+    $('#h-range').onchange = e => { histRange = e.target.value; renderHistorial(); };
+    $('#j-new').onclick = () => openJournal(today());
+    $$('[data-j]', el).forEach(x => x.onclick = () => openJournal(db.journal.find(j => j.id === x.dataset.j).date));
+    return;
+  }
   const ss = done().filter(s => s.date >= from && (!histType || s.type === histType)).sort((a, b) => sortSess(b, a));
   const min = ss.reduce((a, s) => a + s.duration, 0);
-  el.innerHTML = `
+  el.innerHTML = `${modeBar}
     <div class="filters">
       <select id="h-type"><option value="">Todas las disciplinas</option>${db.types.map(t => `<option value="${t.id}" ${t.id === histType ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>
-      <select id="h-range">${[['7', '7 días'], ['30', '30 días'], ['90', '90 días'], ['365', '1 año'], ['all', 'Todo']].map(([v, l]) => `<option value="${v}" ${v === histRange ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      ${rangeSel}
     </div>
     <p class="muted small">${ss.length} sesiones · ${fmtMin(min)}</p>
     ${ss.map(s => sessItem(s, { showDate: true })).join('') || '<div class="empty">Sin sesiones registradas en este período.</div>'}`;
   bindSess(el);
   $('#h-type').onchange = e => { histType = e.target.value; renderHistorial(); };
+  $$('[data-hm]', el).forEach(b => b.onclick = () => { histMode = b.dataset.hm; renderHistorial(); });
   $('#h-range').onchange = e => { histRange = e.target.value; renderHistorial(); };
 }
 
@@ -549,6 +568,8 @@ function aiContext() {
   if (evs.length) lines.push('Próximos eventos: ' + evs.map(e => `${fmtShort(e.date)} ${EV_TYPES[e.type].name}${e.title ? ' "' + e.title + '"' : ''}${e.limitKg ? ' (límite ' + e.limitKg + ' kg, pesaje ' + (e.sameDay ? 'el mismo día' : 'el día anterior') + ')' : ''}`).join('; ') + '.');
   const nf = nextFight();
   if (nf) { const fs = fightStatus(nf); lines.push(`Pelea en ${fs.dF} días, pesaje en ${fs.dW} días${fs.has ? `; le faltan ${Math.max(0, fs.over)} kg (${Math.max(0, fs.pct).toFixed(1)}%)` : ''}. Fase actual: ${fightPhase(fs, nf)}.${fs.dW <= 7 ? ' Está en FIGHT WEEK: priorizá recomendaciones seguras de corte de peso (bajo residuo, sodio, glucógeno, rehidratación post-pesaje) y nunca diuréticos, laxantes ni deshidratación extrema.' : ''}`); }
+  const jr = db.journal.filter(j => j.date >= addDays(t, -7)).sort((a, b) => a.date.localeCompare(b.date)).slice(-5);
+  if (jr.length) lines.push('Diario de sensaciones (últimos días): ' + jr.map(j => `${fmtShort(j.date)}: ${[j.energy && 'energía ' + j.energy + '/5', j.mood && 'ánimo ' + j.mood + '/5', j.motivation && 'motivación ' + j.motivation + '/5', j.sleep && 'sueño ' + j.sleep + ' h', j.pain && 'molestia ' + (j.painZone || '') + ' ' + j.pain + '/10', j.text && '"' + j.text + '"', j.improve && 'a mejorar: ' + j.improve].filter(Boolean).join(', ')}`).join('; ') + '.');
   if (ws.length > 1) lines.push('Pesos recientes: ' + ws.map(w => `${fmtShort(w.date)} ${w.kg} kg`).join(', ') + '.');
   return lines.join('\n');
 }
@@ -884,6 +905,70 @@ $('#ev-delete').onclick = () => {
   db.events = db.events.filter(e => e !== editingEv); save(); dlgE.close(); render(); toast('Evento borrado');
 };
 
+// ---------- DIARIO ----------
+const RATE_KEYS = [['energy', 'Energía', '⚡'], ['mood', 'Ánimo', '🙂'], ['motivation', 'Motivación', '🔥']];
+const journalOn = d => db.journal.find(j => j.date === d);
+function journalChips(j) {
+  return `<div class="jchips">${RATE_KEYS.filter(([k]) => j[k]).map(([k, n, ic]) => `<span title="${n}">${ic} ${j[k]}/5</span>`).join('')}${j.sleep ? `<span>😴 ${j.sleep} h</span>` : ''}${j.pain ? `<span class="${j.pain >= 5 ? 'bad' : ''}">🩹 ${esc(j.painZone || 'molestia')} ${j.pain}/10</span>` : ''}</div>`;
+}
+function journalItem(j, { date = true } = {}) {
+  const ss = done().filter(s => s.date === j.date).map(s => typeOf(s.type).name);
+  return `<div class="card jentry" data-j="${j.id}">${date ? `<div class="meal-h"><b>${fmtDay(j.date)}</b><span class="muted small">${esc(ss.join(', '))}</span></div>` : ''}
+    ${journalChips(j)}
+    ${j.text ? `<p>${esc(j.text)}</p>` : ''}${j.learned ? `<p><span class="muted">Aprendí:</span> ${esc(j.learned)}</p>` : ''}${j.improve ? `<p><span class="muted">A mejorar:</span> ${esc(j.improve)}</p>` : ''}</div>`;
+}
+function journalRecs() {
+  const R = [], t = today();
+  const recent = db.journal.filter(j => j.date >= addDays(t, -1)).sort((a, b) => b.date.localeCompare(a.date));
+  const j = recent[0];
+  if (j) {
+    if (j.sleep && j.sleep < 6) R.push(['😴', `Dormiste ${j.sleep} h: hoy bajá la intensidad y tratá de acostarte más temprano.`]);
+    if (j.energy && j.energy <= 2) R.push(['🔋', 'Anotaste energía baja: hacé una sesión técnica o liviana en vez de sparring.']);
+    if (j.pain >= 5) R.push(['🩹', `Molestia fuerte${j.painZone ? ' en ' + j.painZone : ''} (${j.pain}/10): no cargues esa zona y si sigue o empeora consultá a un médico o kinesiólogo.`]);
+  }
+  const last3 = db.journal.filter(x => x.date >= addDays(t, -7)).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 3);
+  if (last3.length === 3) {
+    const zone = (last3[0].painZone || '').trim().toLowerCase();
+    if (zone && last3.every(x => x.pain >= 3 && (x.painZone || '').trim().toLowerCase() === zone) && !(j && j.pain >= 5)) R.push(['🩹', `Hace 3 entradas que anotás molestia en ${last3[0].painZone}: conviene hacerla ver antes de que sea lesión.`]);
+    if (last3.every(x => (x.motivation && x.motivation <= 2) || (x.mood && x.mood <= 2))) R.push(['🧠', 'Venís con el ánimo o la motivación bajos: probá variar el entreno, entrenar con alguien o tomarte un día libre.']);
+  }
+  return R;
+}
+
+const dlgJ = $('#dlg-journal'), formJ = $('#form-journal');
+let editingJ = null, jRates = {};
+function setRates() { $$('.rate', formJ).forEach(r => $$('button', r).forEach(b => b.classList.toggle('on', Number(b.dataset.v) === jRates[r.dataset.k]))); }
+$$('.rate', formJ).forEach(r => {
+  r.innerHTML = [1, 2, 3, 4, 5].map(v => `<button type="button" data-v="${v}">${v}</button>`).join('');
+  $$('button', r).forEach(b => b.onclick = () => { const v = Number(b.dataset.v); jRates[r.dataset.k] = jRates[r.dataset.k] === v ? 0 : v; setRates(); });
+});
+formJ.pain.oninput = () => $('#pain-out').textContent = formJ.pain.value;
+function openJournal(date = today()) {
+  const j = journalOn(date);
+  editingJ = j || null;
+  jRates = { energy: j?.energy || 0, mood: j?.mood || 0, motivation: j?.motivation || 0 };
+  formJ.date.value = date; formJ.sleep.value = j?.sleep || ''; formJ.pain.value = j?.pain || 0; formJ.painZone.value = j?.painZone || '';
+  formJ.text.value = j?.text || ''; formJ.learned.value = j?.learned || ''; formJ.improve.value = j?.improve || '';
+  $('#pain-out').textContent = formJ.pain.value;
+  $('#j-delete').style.visibility = j ? 'visible' : 'hidden';
+  setRates(); dlgJ.showModal();
+}
+formJ.date.onchange = () => { const d = formJ.date.value; if (d && journalOn(d) !== editingJ) { dlgJ.close(); openJournal(d); } };
+formJ.onsubmit = e => {
+  e.preventDefault();
+  const data = { date: formJ.date.value, ...jRates, sleep: Number(formJ.sleep.value) || '', pain: Number(formJ.pain.value) || 0, painZone: formJ.painZone.value.trim(),
+    text: formJ.text.value.trim(), learned: formJ.learned.value.trim(), improve: formJ.improve.value.trim() };
+  const other = journalOn(data.date);
+  if (other && other !== editingJ) db.journal = db.journal.filter(x => x !== other);
+  if (editingJ) Object.assign(editingJ, data); else db.journal.push({ id: uid(), ...data });
+  save(); dlgJ.close(); render(); toast('Diario guardado');
+};
+$('[data-close]', dlgJ).onclick = () => dlgJ.close();
+$('#j-delete').onclick = () => {
+  if (!editingJ || !confirm('¿Borrar esta entrada del diario?')) return;
+  db.journal = db.journal.filter(x => x !== editingJ); save(); dlgJ.close(); render(); toast('Entrada borrada');
+};
+
 // ---------- AJUSTES ----------
 function renderAjustes() {
   const el = $('#view-ajustes');
@@ -939,12 +1024,12 @@ function renderAjustes() {
       const d = JSON.parse(await f.text());
       if (!Array.isArray(d.sessions)) throw new Error();
       if (!confirm(`Importar ${d.sessions.length} sesiones? Reemplaza los datos actuales.`)) return;
-      db = { types: DEFAULT_TYPES, weights: [], goal: 5, foods: [], profile: {}, chat: [], events: [], ...d }; save(); toast('Backup importado'); renderAjustes();
+      db = { types: DEFAULT_TYPES, weights: [], goal: 5, foods: [], profile: {}, chat: [], events: [], journal: [], ...d }; save(); toast('Backup importado'); renderAjustes();
     } catch { toast('Archivo inválido'); }
   };
   $('#wipe').onclick = () => {
-    if (!confirm('¿Borrar TODAS las sesiones, pesos, comidas y eventos? No se puede deshacer.')) return;
-    db = { sessions: [], weights: [], foods: [], chat: [], events: [], types: db.types, goal: db.goal, profile: db.profile }; save(); renderAjustes(); toast('Datos borrados');
+    if (!confirm('¿Borrar TODAS las sesiones, pesos, comidas, eventos y el diario? No se puede deshacer.')) return;
+    db = { sessions: [], weights: [], foods: [], chat: [], events: [], journal: [], types: db.types, goal: db.goal, profile: db.profile }; save(); renderAjustes(); toast('Datos borrados');
   };
 }
 

@@ -158,3 +158,15 @@ details.card form{display:flex;flex-direction:column;gap:10px}
 .tl small{color:var(--mut)}
 .tl.now b{color:var(--acc2);font-weight:800}
 .tl.past{opacity:.45}
+.rate{display:flex;gap:6px}
+.rate button{flex:1;padding:8px 0;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--mut);cursor:pointer;font-weight:700}
+.rate button.on{background:var(--acc);border-color:var(--acc);color:#fff}
+.jchips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+.jchips:empty{display:none}
+.jchips span{background:var(--card2);border-radius:99px;padding:3px 9px;font-size:12px}
+.jchips span.bad{background:rgba(230,57,70,.15);color:var(--acc2)}
+.jentry{cursor:pointer}
+.jentry p{margin:6px 0 0;font-size:14px;white-space:pre-wrap}
+.jempty{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.jempty .btn{flex:none}
+.flabel{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mut)}
