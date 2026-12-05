@@ -120,3 +120,4 @@ details.card form{display:flex;flex-direction:column;gap:10px}
 .chips.scroll{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin:0 -14px 12px;padding:0 14px}
 .chips.scroll::-webkit-scrollbar{display:none}
 .chips.scroll .chip{flex:none}
+.recipe .btn{white-space:nowrap;flex:none}
