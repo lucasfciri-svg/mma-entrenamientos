@@ -20,9 +20,9 @@ let db = load();
 function load() {
   try {
     const d = JSON.parse(localStorage.getItem(KEY));
-    if (d && Array.isArray(d.sessions)) return { types: DEFAULT_TYPES, weights: [], goal: 5, foods: [], profile: {}, ...d };
+    if (d && Array.isArray(d.sessions)) return { types: DEFAULT_TYPES, weights: [], goal: 5, foods: [], profile: {}, chat: [], ...d };
   } catch (e) { /* vacío */ }
-  return { sessions: [], weights: [], types: DEFAULT_TYPES, goal: 5, foods: [], profile: {} };
+  return { sessions: [], weights: [], types: DEFAULT_TYPES, goal: 5, foods: [], profile: {}, chat: [] };
 }
 function save() { localStorage.setItem(KEY, JSON.stringify(db)); }
 const typeOf = id => db.types.find(t => t.id === id) || { id, name: id, color: '#888' };
@@ -47,13 +47,14 @@ let planWeek = weekStart(today());
 $$('.tabs button').forEach(b => b.onclick = () => show(b.dataset.view));
 function show(v) {
   current = v;
+  $('#fab').style.display = v === 'ia' ? 'none' : '';
   $$('.tabs button').forEach(b => b.classList.toggle('active', b.dataset.view === v));
   $$('.view').forEach(s => s.classList.toggle('active', s.id === 'view-' + v));
   render();
   window.scrollTo(0, 0);
 }
 function render() {
-  ({ hoy: renderHoy, plan: renderPlan, comida: renderComida, historial: renderHistorial, progreso: renderProgreso, ajustes: renderAjustes })[current]();
+  ({ hoy: renderHoy, plan: renderPlan, comida: renderComida, ia: renderIA, historial: renderHistorial, progreso: renderProgreso, ajustes: renderAjustes })[current]();
 }
 
 // ---------- componentes ----------
@@ -452,7 +453,7 @@ function openFood(f, opts = {}) {
   $$('#food-chips .chip').forEach(c => c.onclick = () => { const r = rec[c.dataset.r]; formF.name.value = r.name; formF.kcal.value = r.kcal; formF.protein.value = r.protein || ''; });
   formF.date.value = f ? f.date : (opts.date || today());
   formF.meal.value = f ? f.meal : (opts.meal || guessMeal());
-  formF.name.value = f ? f.name : ''; formF.kcal.value = f ? f.kcal : ''; formF.protein.value = f && f.protein ? f.protein : '';
+  formF.name.value = f ? f.name : (opts.name || ''); formF.kcal.value = f ? f.kcal : (opts.kcal ?? ''); formF.protein.value = f && f.protein ? f.protein : (opts.protein || '');
   $('#food-title').textContent = f ? 'Editar comida' : 'Agregar comida';
   $('#food-delete').style.visibility = f ? 'visible' : 'hidden';
   dlgF.showModal();
@@ -474,6 +475,125 @@ $('#food-delete').onclick = () => {
   db.foods = db.foods.filter(f => f !== editingFood); save(); dlgF.close(); render();
 };
 
+// ---------- IA (OpenAI) ----------
+const AI_KEY = 'mma-openai-key', AI_MODEL = 'mma-openai-model';
+const MODEL_PREFS = ['gpt-5-mini', 'gpt-4.1-mini', 'gpt-4o-mini', 'gpt-5', 'gpt-4.1', 'gpt-4o'];
+const aiKey = () => localStorage.getItem(AI_KEY) || '';
+const aiModel = () => localStorage.getItem(AI_MODEL) || 'gpt-4o-mini';
+let aiBusy = false;
+const QUICK = [
+  'Receta para la cena con lo que me queda hoy',
+  'Desayuno alto en proteína y fácil',
+  'Snack pre-entreno para dentro de 1 hora',
+  'Armame las comidas de mañana para cumplir el déficit',
+  '¿Cómo vengo con el déficit y la proteína esta semana?',
+  'Tengo en la heladera: ',
+];
+
+function aiContext() {
+  const t = today(), lines = [`Fecha: ${fmtDay(t)}.`];
+  const p = db.profile;
+  if (profileOk()) {
+    const B = dayBudget(t), fs = foodsOn(t);
+    lines.push(`Perfil: ${p.sex === 'm' ? 'hombre' : 'mujer'}, ${p.age} años, ${p.height} cm, ${B.kg} kg${p.targetKg ? `, peso meta ${p.targetKg} kg` : ''}, ritmo objetivo ${p.rate || 0} kg/semana.`);
+    lines.push(`Hoy: objetivo ${B.target} kcal (basal ${B.bmr}, gasto sin entreno ${B.base}, entreno +${B.train}, déficit −${B.deficit}). Consumido ${sum(fs, 'kcal')} kcal y ${sum(fs, 'protein')} g de proteína (objetivo ${Math.round(B.kg * 2)} g). Restan ${B.target - sum(fs, 'kcal')} kcal.`);
+    if (fs.length) lines.push('Comidas de hoy: ' + fs.map(f => `${f.meal}: ${f.name} (${f.kcal} kcal, ${f.protein || 0} g P)`).join('; ') + '.');
+  } else lines.push('El usuario todavía no completó su perfil nutricional.');
+  const wk = done().filter(s => s.date >= addDays(t, -7)).sort(sortSess);
+  lines.push(wk.length ? 'Entrenos últimos 7 días: ' + wk.map(s => `${fmtShort(s.date)} ${typeOf(s.type).name} ${s.duration} min RPE ${s.rpe}${s.focus ? ' (' + s.focus + ')' : ''}`).join('; ') + '.' : 'Sin entrenos registrados en los últimos 7 días.');
+  const next = db.sessions.filter(s => s.status === 'planificada' && s.date >= t).sort(sortSess).slice(0, 4);
+  if (next.length) lines.push('Próximos entrenos planificados: ' + next.map(s => `${fmtShort(s.date)}${s.time ? ' ' + s.time : ''} ${typeOf(s.type).name} ${s.duration} min`).join('; ') + '.');
+  const ws = db.weights.slice().sort((a, b) => a.date.localeCompare(b.date)).slice(-5);
+  if (ws.length > 1) lines.push('Pesos recientes: ' + ws.map(w => `${fmtShort(w.date)} ${w.kg} kg`).join(', ') + '.');
+  return lines.join('\n');
+}
+function aiSystem() {
+  return `Sos un coach de MMA y nutricionista deportivo. Hablás en español rioplatense (voseo), directo y práctico, con respuestas cortas.
+Usá los datos del usuario para personalizar todo. Priorizá proteína alta, comida real y fácil de conseguir en Argentina. Respetá el objetivo de calorías del día; no recomiendes bajar de su metabolismo basal ni cortes de peso peligrosos (deshidratación extrema, etc.). Si algo es médico, sugerí consultar a un profesional.
+Cuando des una receta: título, ingredientes con cantidades en gramos, pasos cortos y el total de kcal y proteína. Al final de CADA receta agregá un bloque exactamente así (una línea JSON):
+\`\`\`receta
+{"nombre":"...","kcal":123,"proteina":45,"comida":"desayuno|almuerzo|merienda|cena|snack"}
+\`\`\`
+
+Datos actuales del usuario:
+${aiContext()}`;
+}
+async function aiFetch(path, opts = {}) {
+  const r = await fetch('https://api.openai.com/v1/' + path, { ...opts, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + aiKey(), ...(opts.headers || {}) } });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const m = j.error?.message || r.statusText;
+    if (r.status === 401) throw new Error('Clave inválida. Revisala en Ajustes.');
+    if (r.status === 429) throw new Error('OpenAI rechazó el pedido por límite o falta de saldo. Revisá Billing en platform.openai.com. (' + m + ')');
+    throw new Error(`Error de OpenAI (${r.status}): ${m}`);
+  }
+  return j;
+}
+async function pickModel() {
+  const j = await aiFetch('models');
+  const ids = (j.data || []).map(m => m.id);
+  const m = MODEL_PREFS.find(x => ids.includes(x)) || ids.find(x => /^gpt-/.test(x) && !/(audio|realtime|image|tts|transcribe|search)/.test(x)) || 'gpt-4o-mini';
+  localStorage.setItem(AI_MODEL, m);
+  return m;
+}
+async function aiSend(text) {
+  if (aiBusy || !text.trim()) return;
+  db.chat.push({ role: 'user', content: text.trim() });
+  db.chat = db.chat.slice(-40); save();
+  aiBusy = true; renderIA();
+  try {
+    const j = await aiFetch('chat/completions', { method: 'POST', body: JSON.stringify({ model: aiModel(), messages: [{ role: 'system', content: aiSystem() }, ...db.chat.filter(m => m.role !== 'error').slice(-12)] }) });
+    db.chat.push({ role: 'assistant', content: j.choices?.[0]?.message?.content || '(sin respuesta)' });
+  } catch (e) {
+    db.chat.push({ role: 'error', content: e.message === 'Failed to fetch' ? 'No me pude conectar con OpenAI. Revisá tu conexión.' : e.message });
+  }
+  aiBusy = false; save();
+  if (current === 'ia') renderIA();
+}
+function md(src) {
+  const recipes = [];
+  src = src.replace(/```receta\s*([\s\S]*?)```/g, (_, j) => { try { recipes.push(JSON.parse(j.trim())); return `\u0000R${recipes.length - 1}\u0000`; } catch { return ''; } });
+  const inline = t => esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/(^|[^*])\*(?!\s)(.+?)\*/g, '$1<i>$2</i>');
+  let html = '', list = null;
+  const close = () => { if (list) { html += `</${list}>`; list = null; } };
+  for (const line of src.split('\n')) {
+    let m;
+    if ((m = line.match(/^\u0000R(\d+)\u0000$/))) { close(); const r = recipes[m[1]]; html += `<div class="recipe"><div><b>${esc(r.nombre)}</b><span class="muted small">${Math.round(r.kcal)} kcal · ${Math.round(r.proteina || 0)} g proteína</span></div><button class="btn sm primary" data-recipe='${esc(JSON.stringify(r))}'>Agregar</button></div>`; continue; }
+    if ((m = line.match(/^#{1,4}\s+(.*)/))) { close(); html += `<h4>${inline(m[1])}</h4>`; continue; }
+    if ((m = line.match(/^\s*[-*•]\s+(.*)/))) { if (list !== 'ul') { close(); html += '<ul>'; list = 'ul'; } html += `<li>${inline(m[1])}</li>`; continue; }
+    if ((m = line.match(/^\s*\d+[.)]\s+(.*)/))) { if (list !== 'ol') { close(); html += '<ol>'; list = 'ol'; } html += `<li>${inline(m[1])}</li>`; continue; }
+    close();
+    if (line.trim()) html += `<p>${inline(line)}</p>`;
+  }
+  close();
+  return html.replace(/\u0000R(\d+)\u0000/g, '');
+}
+function renderIA() {
+  const el = $('#view-ia');
+  if (!aiKey()) {
+    el.innerHTML = `<div class="card"><b>Conectá tu IA</b>
+      <p class="muted small">El coach usa tu cuenta de OpenAI. Creá una clave en <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener" style="color:var(--acc2)">platform.openai.com/api-keys</a>, cargá saldo en Billing y pegala en Ajustes. La clave queda guardada solo en este dispositivo.</p>
+      <button class="btn primary" data-goto="ajustes">Ir a Ajustes</button></div>`;
+    $$('[data-goto]', el).forEach(b => b.onclick = () => show(b.dataset.goto));
+    return;
+  }
+  const draft = $('#ai-input')?.value || '';
+  el.innerHTML = `
+    <div class="chips scroll">${db.chat.length ? '<button class="chip" id="ai-clear">↺ Nueva conversación</button>' : ''}${QUICK.map((q, i) => `<button class="chip" data-q="${i}">${esc(q)}</button>`).join('')}</div>
+    <div class="chat">${db.chat.length ? db.chat.map(m => m.role === 'user' ? `<div class="msg user">${esc(m.content)}</div>` : m.role === 'error' ? `<div class="msg err">${esc(m.content)}</div>` : `<div class="msg assistant">${md(m.content)}</div>`).join('') : '<div class="empty">Preguntame lo que quieras sobre tu dieta, recetas o entrenamiento. Ya conozco tus calorías de hoy y tus últimos entrenos.</div>'}
+      ${aiBusy ? '<div class="typing">Pensando…</div>' : ''}</div>
+    <div class="composer"><textarea id="ai-input" rows="1" placeholder="Escribí tu pregunta…">${esc(draft)}</textarea><button id="ai-send" ${aiBusy ? 'disabled' : ''}>➤</button></div>
+`;
+  const inp = $('#ai-input');
+  const send = () => { const v = inp.value; inp.value = ''; aiSend(v); };
+  $('#ai-send').onclick = send;
+  inp.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !('ontouchstart' in window)) { e.preventDefault(); send(); } };
+  $$('[data-q]', el).forEach(b => b.onclick = () => { const q = QUICK[b.dataset.q]; if (q.endsWith(': ')) { inp.value = q; inp.focus(); } else aiSend(q); });
+  $$('[data-recipe]', el).forEach(b => b.onclick = () => { const r = JSON.parse(b.dataset.recipe); openFood(null, { date: today(), meal: MEALS.includes(r.comida) ? r.comida : guessMeal(), name: r.nombre, kcal: Math.round(r.kcal), protein: Math.round(r.proteina || 0) }); });
+  $('#ai-clear') && ($('#ai-clear').onclick = () => { db.chat = []; save(); renderIA(); });
+  if (db.chat.length || aiBusy) $('.composer', el).scrollIntoView({ block: 'end' });
+}
+
 // ---------- AJUSTES ----------
 function renderAjustes() {
   const el = $('#view-ajustes');
@@ -485,6 +605,10 @@ function renderAjustes() {
       <div class="t-row"><input type="color" value="#adb5bd" id="nt-color"><input type="text" id="nt-name" placeholder="Nueva disciplina (ej: Muay Thai)"><button class="btn" id="nt-add">Agregar</button></div></div>
     <div class="card"><h3 style="margin-top:0">Pesos registrados</h3>
       ${db.weights.slice().sort((a, b) => b.date.localeCompare(a.date)).map(w => `<div class="t-row" style="display:flex;justify-content:space-between;margin:6px 0"><span>${fmtShort(w.date)} — <b>${w.kg} kg</b></span><button class="btn sm" data-delw="${w.id}">Borrar</button></div>`).join('') || '<p class="muted small">Ninguno.</p>'}</div>
+    <div class="card"><h3 style="margin-top:0">IA (OpenAI)</h3>
+      <p class="muted small">${aiKey() ? `Conectada · modelo <b>${esc(aiModel())}</b>` : 'Pegá tu clave de <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener" style="color:var(--acc2)">platform.openai.com/api-keys</a>. Queda guardada solo en este dispositivo y no se incluye en el backup.'}</p>
+      ${aiKey() ? '<div class="list-actions"><button class="btn sm" id="ai-test">Probar conexión</button><button class="btn sm danger" id="ai-del">Quitar clave</button></div>'
+        : '<div class="list-actions"><input type="password" id="ai-key" placeholder="sk-..." autocomplete="off" style="flex:1"><button class="btn primary" id="ai-save">Guardar</button></div>'}</div>
     <div class="card"><h3 style="margin-top:0">Backup</h3>
       <p class="muted small">Los datos se guardan solo en este dispositivo/navegador. Exportá un backup para pasarlos a otro celu o no perderlos.</p>
       <div class="list-actions">
@@ -493,6 +617,16 @@ function renderAjustes() {
         <button class="btn danger" id="wipe">Borrar todo</button>
       </div></div>
     <p class="muted small" style="text-align:center">Tip: en el celu, abrí el menú del navegador → "Agregar a pantalla de inicio" para usarla como app.</p>`;
+  if ($('#ai-save')) $('#ai-save').onclick = async () => {
+    const k = $('#ai-key').value.trim();
+    if (!k) return;
+    localStorage.setItem(AI_KEY, k); toast('Verificando clave…');
+    try { const m = await pickModel(); toast('IA conectada (' + m + ')'); }
+    catch (e) { localStorage.removeItem(AI_KEY); toast(e.message === 'Failed to fetch' ? 'Sin conexión con OpenAI' : e.message); }
+    renderAjustes();
+  };
+  if ($('#ai-test')) $('#ai-test').onclick = async () => { try { const m = await pickModel(); toast('Funciona · ' + m); renderAjustes(); } catch (e) { toast(e.message); } };
+  if ($('#ai-del')) $('#ai-del').onclick = () => { localStorage.removeItem(AI_KEY); localStorage.removeItem(AI_MODEL); renderAjustes(); toast('Clave quitada'); };
   $('#goal').onchange = e => { db.goal = Math.max(1, Number(e.target.value) || 1); save(); toast('Objetivo guardado'); };
   $$('[data-color]', el).forEach(i => i.onchange = () => { typeOf(i.dataset.color).color = i.value; save(); });
   $$('[data-name]', el).forEach(i => i.onchange = () => { if (i.value.trim()) { typeOf(i.dataset.name).name = i.value.trim(); save(); } });
@@ -515,12 +649,12 @@ function renderAjustes() {
       const d = JSON.parse(await f.text());
       if (!Array.isArray(d.sessions)) throw new Error();
       if (!confirm(`Importar ${d.sessions.length} sesiones? Reemplaza los datos actuales.`)) return;
-      db = { types: DEFAULT_TYPES, weights: [], goal: 5, foods: [], profile: {}, ...d }; save(); toast('Backup importado'); renderAjustes();
+      db = { types: DEFAULT_TYPES, weights: [], goal: 5, foods: [], profile: {}, chat: [], ...d }; save(); toast('Backup importado'); renderAjustes();
     } catch { toast('Archivo inválido'); }
   };
   $('#wipe').onclick = () => {
     if (!confirm('¿Borrar TODAS las sesiones, pesos y comidas? No se puede deshacer.')) return;
-    db = { sessions: [], weights: [], foods: [], types: db.types, goal: db.goal, profile: db.profile }; save(); renderAjustes(); toast('Datos borrados');
+    db = { sessions: [], weights: [], foods: [], chat: [], types: db.types, goal: db.goal, profile: db.profile }; save(); renderAjustes(); toast('Datos borrados');
   };
 }
 
