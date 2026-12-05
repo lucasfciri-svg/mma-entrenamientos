@@ -473,7 +473,7 @@ formF.onsubmit = e => {
 };
 $('[data-close]', dlgF).onclick = () => dlgF.close();
 async function aiEstimate(text) {
-  const j = await aiFetch('chat/completions', { method: 'POST', body: JSON.stringify({ model: aiModel(), response_format: { type: 'json_object' }, messages: [
+  const j = await aiFetch('chat/completions', { method: 'POST', body: JSON.stringify({ model: aiModel(), ...(aiProv() === 'openai' ? { response_format: { type: 'json_object' } } : {}), messages: [
     { role: 'system', content: 'Sos un nutricionista. Estimá calorías y proteína de lo que comió el usuario usando valores nutricionales estándar (alimentos argentinos comunes). Si falta la cantidad, asumí una porción típica e indicala en el detalle. Respondé SOLO un JSON: {"items":[{"alimento":"200 g pechuga de pollo cocida","kcal":330,"proteina":62}],"kcal":0,"proteina":0} con los totales sumados.' },
     { role: 'user', content: text },
   ] }) });
@@ -489,14 +489,14 @@ async function aiEstimate(text) {
 $('#food-ai').onclick = async () => {
   const out = $('#food-ai-out'), btn = $('#food-ai');
   const text = formF.name.value.trim();
-  if (!aiKey()) { out.textContent = 'Primero conectá tu clave de OpenAI en Ajustes.'; return; }
+  if (!aiKey()) { out.textContent = 'Primero conectá tu clave de IA en Ajustes.'; return; }
   if (!text) { out.textContent = 'Escribí en "Alimento" qué comiste y cuánto (ej: 200 g pollo, 1 taza de arroz).'; formF.name.focus(); return; }
   btn.disabled = true; out.textContent = 'Calculando…';
   try {
     const r = await aiEstimate(text);
     formF.kcal.value = r.kcal; formF.protein.value = r.protein;
     out.innerHTML = r.items.map(i => `• ${esc(i.alimento)}: ${Math.round(i.kcal)} kcal · ${Math.round(i.proteina || 0)} g P`).join('<br>') + `<br><b style="color:var(--tx)">Total aprox: ${r.kcal} kcal · ${r.protein} g proteína</b>`;
-  } catch (e) { out.textContent = e.message === 'Failed to fetch' ? 'No me pude conectar con OpenAI.' : e.message; }
+  } catch (e) { out.textContent = e.message === 'Failed to fetch' ? 'No me pude conectar con ' + aiName() + '.' : e.message; }
   btn.disabled = false;
 };
 $('#food-delete').onclick = () => {
@@ -504,11 +504,17 @@ $('#food-delete').onclick = () => {
   db.foods = db.foods.filter(f => f !== editingFood); save(); dlgF.close(); render();
 };
 
-// ---------- IA (OpenAI) ----------
+// ---------- IA (Gemini gratis u OpenAI) ----------
 const AI_KEY = 'mma-openai-key', AI_MODEL = 'mma-openai-model';
-const MODEL_PREFS = ['gpt-5-mini', 'gpt-4.1-mini', 'gpt-4o-mini', 'gpt-5', 'gpt-4.1', 'gpt-4o'];
+const PROVIDERS = {
+  gemini: { name: 'Gemini', base: 'https://generativelanguage.googleapis.com/v1beta/openai/', fallback: 'gemini-2.5-flash' },
+  openai: { name: 'OpenAI', base: 'https://api.openai.com/v1/', fallback: 'gpt-4o-mini' },
+};
+const OPENAI_PREFS = ['gpt-5-mini', 'gpt-4.1-mini', 'gpt-4o-mini', 'gpt-5', 'gpt-4.1', 'gpt-4o'];
 const aiKey = () => localStorage.getItem(AI_KEY) || '';
-const aiModel = () => localStorage.getItem(AI_MODEL) || 'gpt-4o-mini';
+const aiProv = () => aiKey().startsWith('AIza') ? 'gemini' : 'openai';
+const aiName = () => PROVIDERS[aiProv()].name;
+const aiModel = () => localStorage.getItem(AI_MODEL) || PROVIDERS[aiProv()].fallback;
 let aiBusy = false;
 const QUICK = [
   'Receta para la cena con lo que me queda hoy',
@@ -550,20 +556,30 @@ Datos actuales del usuario:
 ${aiContext()}`;
 }
 async function aiFetch(path, opts = {}) {
-  const r = await fetch('https://api.openai.com/v1/' + path, { ...opts, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + aiKey(), ...(opts.headers || {}) } });
+  const r = await fetch(PROVIDERS[aiProv()].base + path, { ...opts, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + aiKey(), ...(opts.headers || {}) } });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) {
-    const m = j.error?.message || r.statusText;
-    if (r.status === 401) throw new Error('Clave inválida. Revisala en Ajustes.');
-    if (r.status === 429) throw new Error('OpenAI rechazó el pedido por límite o falta de saldo. Revisá Billing en platform.openai.com. (' + m + ')');
-    throw new Error(`Error de OpenAI (${r.status}): ${m}`);
+    const e = Array.isArray(j) ? j[0]?.error : j.error;
+    const m = e?.message || r.statusText;
+    if (r.status === 401 || r.status === 403 || /api key/i.test(m)) throw new Error('Clave inválida. Revisala en Ajustes.');
+    if (r.status === 429) throw new Error(aiProv() === 'gemini'
+      ? 'Llegaste al límite gratuito de Gemini por ahora. Esperá un minuto y probá de nuevo.'
+      : 'OpenAI rechazó el pedido por límite o falta de saldo. Revisá Billing en platform.openai.com.');
+    throw new Error(`Error de ${aiName()} (${r.status}): ${m}`);
   }
   return j;
 }
 async function pickModel() {
   const j = await aiFetch('models');
-  const ids = (j.data || []).map(m => m.id);
-  const m = MODEL_PREFS.find(x => ids.includes(x)) || ids.find(x => /^gpt-/.test(x) && !/(audio|realtime|image|tts|transcribe|search)/.test(x)) || 'gpt-4o-mini';
+  const ids = (j.data || []).map(m => String(m.id).replace(/^models\//, ''));
+  let m;
+  if (aiProv() === 'gemini') {
+    const ver = id => parseFloat((id.match(/gemini-(\d+(?:\.\d+)?)/) || [])[1]) || 0;
+    const ok = ids.filter(x => /^gemini-\d+(\.\d+)?-flash$/.test(x)).sort((a, b) => ver(b) - ver(a));
+    m = ok[0] || (ids.includes('gemini-flash-latest') && 'gemini-flash-latest') || PROVIDERS.gemini.fallback;
+  } else {
+    m = OPENAI_PREFS.find(x => ids.includes(x)) || ids.find(x => /^gpt-/.test(x) && !/(audio|realtime|image|tts|transcribe|search)/.test(x)) || PROVIDERS.openai.fallback;
+  }
   localStorage.setItem(AI_MODEL, m);
   return m;
 }
@@ -576,7 +592,7 @@ async function aiSend(text) {
     const j = await aiFetch('chat/completions', { method: 'POST', body: JSON.stringify({ model: aiModel(), messages: [{ role: 'system', content: aiSystem() }, ...db.chat.filter(m => m.role !== 'error').slice(-12)] }) });
     db.chat.push({ role: 'assistant', content: j.choices?.[0]?.message?.content || '(sin respuesta)' });
   } catch (e) {
-    db.chat.push({ role: 'error', content: e.message === 'Failed to fetch' ? 'No me pude conectar con OpenAI. Revisá tu conexión.' : e.message });
+    db.chat.push({ role: 'error', content: e.message === 'Failed to fetch' ? 'No me pude conectar con ' + aiName() + '. Revisá tu conexión.' : e.message });
   }
   aiBusy = false; save();
   if (current === 'ia') renderIA();
@@ -603,7 +619,7 @@ function renderIA() {
   const el = $('#view-ia');
   if (!aiKey()) {
     el.innerHTML = `<div class="card"><b>Conectá tu IA</b>
-      <p class="muted small">El coach usa tu cuenta de OpenAI. Creá una clave en <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener" style="color:var(--acc2)">platform.openai.com/api-keys</a>, cargá saldo en Billing y pegala en Ajustes. La clave queda guardada solo en este dispositivo.</p>
+      <p class="muted small">El coach funciona con una clave de IA que pegás en Ajustes. <b>Gratis:</b> entrá a <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="color:var(--acc2)">aistudio.google.com/apikey</a>, tocá "Create API key" y pegala acá (empieza con AIza). También acepta claves de OpenAI (sk-…), que son pagas. La clave queda guardada solo en este dispositivo.</p>
       <button class="btn primary" data-goto="ajustes">Ir a Ajustes</button></div>`;
     $$('[data-goto]', el).forEach(b => b.onclick = () => show(b.dataset.goto));
     return;
@@ -636,10 +652,10 @@ function renderAjustes() {
       <div class="t-row"><input type="color" value="#adb5bd" id="nt-color"><input type="text" id="nt-name" placeholder="Nueva disciplina (ej: Muay Thai)"><button class="btn" id="nt-add">Agregar</button></div></div>
     <div class="card"><h3 style="margin-top:0">Pesos registrados</h3>
       ${db.weights.slice().sort((a, b) => b.date.localeCompare(a.date)).map(w => `<div class="t-row" style="display:flex;justify-content:space-between;margin:6px 0"><span>${fmtShort(w.date)} — <b>${w.kg} kg</b></span><button class="btn sm" data-delw="${w.id}">Borrar</button></div>`).join('') || '<p class="muted small">Ninguno.</p>'}</div>
-    <div class="card"><h3 style="margin-top:0">IA (OpenAI)</h3>
-      <p class="muted small">${aiKey() ? `Conectada · modelo <b>${esc(aiModel())}</b>` : 'Pegá tu clave de <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener" style="color:var(--acc2)">platform.openai.com/api-keys</a>. Queda guardada solo en este dispositivo y no se incluye en el backup.'}</p>
+    <div class="card"><h3 style="margin-top:0">IA</h3>
+      <p class="muted small">${aiKey() ? `Conectada a ${aiName()} · modelo <b>${esc(aiModel())}</b>` : '<b>Gratis:</b> entrá a <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="color:var(--acc2)">aistudio.google.com/apikey</a>, tocá "Create API key" y pegala acá (empieza con AIza). También acepta claves de OpenAI (sk-…), que son pagas. Queda guardada solo en este dispositivo y no se incluye en el backup.'}</p>
       ${aiKey() ? '<div class="list-actions"><button class="btn sm" id="ai-test">Probar conexión</button><button class="btn sm danger" id="ai-del">Quitar clave</button></div>'
-        : '<div class="list-actions"><input type="password" id="ai-key" placeholder="sk-..." autocomplete="off" style="flex:1"><button class="btn primary" id="ai-save">Guardar</button></div>'}</div>
+        : '<div class="list-actions"><input type="password" id="ai-key" placeholder="AIza… o sk-…" autocomplete="off" style="flex:1"><button class="btn primary" id="ai-save">Guardar</button></div>'}</div>
     <div class="card"><h3 style="margin-top:0">Backup</h3>
       <p class="muted small">Los datos se guardan solo en este dispositivo/navegador. Exportá un backup para pasarlos a otro celu o no perderlos.</p>
       <div class="list-actions">
@@ -651,9 +667,9 @@ function renderAjustes() {
   if ($('#ai-save')) $('#ai-save').onclick = async () => {
     const k = $('#ai-key').value.trim();
     if (!k) return;
-    localStorage.setItem(AI_KEY, k); toast('Verificando clave…');
+    localStorage.setItem(AI_KEY, k); localStorage.removeItem(AI_MODEL); toast('Verificando clave…');
     try { const m = await pickModel(); toast('IA conectada (' + m + ')'); }
-    catch (e) { localStorage.removeItem(AI_KEY); toast(e.message === 'Failed to fetch' ? 'Sin conexión con OpenAI' : e.message); }
+    catch (e) { localStorage.removeItem(AI_KEY); toast(e.message === 'Failed to fetch' ? 'Sin conexión con la IA' : e.message); }
     renderAjustes();
   };
   if ($('#ai-test')) $('#ai-test').onclick = async () => { try { const m = await pickModel(); toast('Funciona · ' + m); renderAjustes(); } catch (e) { toast(e.message); } };
