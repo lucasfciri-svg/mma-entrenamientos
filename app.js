@@ -456,7 +456,7 @@ function openFood(f, opts = {}) {
   formF.name.value = f ? f.name : (opts.name || ''); formF.kcal.value = f ? f.kcal : (opts.kcal ?? ''); formF.protein.value = f && f.protein ? f.protein : (opts.protein || '');
   $('#food-title').textContent = f ? 'Editar comida' : 'Agregar comida';
   $('#food-ai-out').textContent = '';
-  $('#food-ai').style.display = aiKey() ? '' : 'none';
+  $('#food-ai').textContent = aiKey() ? '✦ Calcular kcal con IA' : '↗ Calcular kcal en ChatGPT';
   $('#food-delete').style.visibility = f ? 'visible' : 'hidden';
   dlgF.showModal();
 }
@@ -489,8 +489,8 @@ async function aiEstimate(text) {
 $('#food-ai').onclick = async () => {
   const out = $('#food-ai-out'), btn = $('#food-ai');
   const text = formF.name.value.trim();
-  if (!aiKey()) { out.textContent = 'Primero conectá tu clave de IA en Ajustes.'; return; }
   if (!text) { out.textContent = 'Escribí en "Alimento" qué comiste y cuánto (ej: 200 g pollo, 1 taza de arroz).'; formF.name.focus(); return; }
+  if (!aiKey()) { chatgptAsk('Calculá kcal y proteína aproximadas, con desglose por ingrediente y total, de: ' + text, false); out.textContent = 'Se abrió ChatGPT. Copiá el total acá abajo.'; return; }
   btn.disabled = true; out.textContent = 'Calculando…';
   try {
     const r = await aiEstimate(text);
@@ -542,6 +542,11 @@ function aiContext() {
   const ws = db.weights.slice().sort((a, b) => a.date.localeCompare(b.date)).slice(-5);
   if (ws.length > 1) lines.push('Pesos recientes: ' + ws.map(w => `${fmtShort(w.date)} ${w.kg} kg`).join(', ') + '.');
   return lines.join('\n');
+}
+function chatgptAsk(q, ctx = true) {
+  const prompt = (ctx ? `Sos mi coach de MMA y nutricionista deportivo. Respondé en español rioplatense, corto y práctico. Recetas con gramos, pasos cortos y total de kcal y proteína. Mis datos:\n${aiContext()}\n\n` : '') + q;
+  navigator.clipboard?.writeText(prompt).catch(() => {});
+  window.open('https://chatgpt.com/?q=' + encodeURIComponent(prompt), '_blank');
 }
 function aiSystem() {
   return `Sos un coach de MMA y nutricionista deportivo. Hablás en español rioplatense (voseo), directo y práctico, con respuestas cortas.
@@ -618,10 +623,17 @@ function md(src) {
 function renderIA() {
   const el = $('#view-ia');
   if (!aiKey()) {
-    el.innerHTML = `<div class="card"><b>Conectá tu IA</b>
-      <p class="muted small">El coach funciona con una clave de IA que pegás en Ajustes. <b>Gratis:</b> entrá a <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="color:var(--acc2)">aistudio.google.com/apikey</a>, tocá "Create API key" y pegala acá (empieza con AIza). También acepta claves de OpenAI (sk-…), que son pagas. La clave queda guardada solo en este dispositivo.</p>
-      <button class="btn primary" data-goto="ajustes">Ir a Ajustes</button></div>`;
-    $$('[data-goto]', el).forEach(b => b.onclick = () => show(b.dataset.goto));
+    el.innerHTML = `
+    <div class="chips scroll">${QUICK.map((q, i) => `<button class="chip" data-q="${i}">${esc(q)}</button>`).join('')}</div>
+    <div class="card"><b>Modo ChatGPT (gratis, sin clave)</b>
+      <p class="muted small">Tu pregunta se abre en ChatGPT con tus calorías de hoy, tus entrenos y tu objetivo ya incluidos (también queda copiada por si hay que pegarla). Las kcal de las recetas las cargás a mano en Comida.</p>
+      <p class="muted small">Para que responda acá adentro y cargue las recetas con un toque, pegá una clave gratis de Gemini en <a href="#" data-goto="ajustes" style="color:var(--acc2)">Ajustes</a>.</p></div>
+    <div class="composer"><textarea id="ai-input" rows="1" placeholder="Escribí tu pregunta…"></textarea><button id="ai-send">↗</button></div>`;
+    const inp = $('#ai-input');
+    const ask = q => { if (q.trim()) chatgptAsk(q.trim()); };
+    $('#ai-send').onclick = () => { ask(inp.value); inp.value = ''; };
+    $$('[data-q]', el).forEach(b => b.onclick = () => { const q = QUICK[b.dataset.q]; if (q.endsWith(': ')) { inp.value = q; inp.focus(); } else ask(q); });
+    $$('[data-goto]', el).forEach(b => b.onclick = e => { e.preventDefault(); show(b.dataset.goto); });
     return;
   }
   const draft = $('#ai-input')?.value || '';
