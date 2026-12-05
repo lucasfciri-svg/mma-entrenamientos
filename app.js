@@ -20,9 +20,9 @@ let db = load();
 function load() {
   try {
     const d = JSON.parse(localStorage.getItem(KEY));
-    if (d && Array.isArray(d.sessions)) return { types: DEFAULT_TYPES, weights: [], goal: 5, foods: [], profile: {}, chat: [], ...d };
+    if (d && Array.isArray(d.sessions)) return { types: DEFAULT_TYPES, weights: [], goal: 5, foods: [], profile: {}, chat: [], events: [], ...d };
   } catch (e) { /* vacío */ }
-  return { sessions: [], weights: [], types: DEFAULT_TYPES, goal: 5, foods: [], profile: {}, chat: [] };
+  return { sessions: [], weights: [], types: DEFAULT_TYPES, goal: 5, foods: [], profile: {}, chat: [], events: [] };
 }
 function save() { localStorage.setItem(KEY, JSON.stringify(db)); }
 const typeOf = id => db.types.find(t => t.id === id) || { id, name: id, color: '#888' };
@@ -45,16 +45,18 @@ const sortSess = (a, b) => (a.date + (a.time || '99')).localeCompare(b.date + (b
 let current = 'hoy';
 let planWeek = weekStart(today());
 $$('.tabs button').forEach(b => b.onclick = () => show(b.dataset.view));
+$('#btn-settings').onclick = () => show('ajustes');
 function show(v) {
   current = v;
-  $('#fab').style.display = v === 'ia' ? 'none' : '';
+  $('#fab').style.display = v === 'ia' || v === 'ajustes' ? 'none' : '';
   $$('.tabs button').forEach(b => b.classList.toggle('active', b.dataset.view === v));
+  $('#btn-settings').classList.toggle('active', v === 'ajustes');
   $$('.view').forEach(s => s.classList.toggle('active', s.id === 'view-' + v));
   render();
   window.scrollTo(0, 0);
 }
 function render() {
-  ({ hoy: renderHoy, plan: renderPlan, comida: renderComida, ia: renderIA, historial: renderHistorial, progreso: renderProgreso, ajustes: renderAjustes })[current]();
+  ({ hoy: renderHoy, plan: renderPlan, eventos: renderEventos, comida: renderComida, ia: renderIA, historial: renderHistorial, progreso: renderProgreso, ajustes: renderAjustes })[current]();
 }
 
 // ---------- componentes ----------
@@ -106,6 +108,7 @@ function renderHoy() {
   const todays = db.sessions.filter(s => s.date === t).sort(sortSess);
   const next = db.sessions.filter(s => s.status === 'planificada' && s.date > t).sort(sortSess).slice(0, 5);
   const lastW = db.weights.slice().sort((a, b) => a.date.localeCompare(b.date)).pop();
+  const fight = nextFight(), recs = generalRecs();
   el.innerHTML = `
     <h2 style="text-transform:capitalize">${fmtDay(t)}</h2>
     <div class="stats">
@@ -115,6 +118,8 @@ function renderHoy() {
       <div class="stat"><b>${lastW ? lastW.kg + ' kg' : '—'}</b><small>Último peso${lastW ? ' (' + fmtShort(lastW.date) + ')' : ''}</small></div>
       ${profileOk() ? (() => { const l = dayBudget(t).target - sum(foodsOn(t), 'kcal'); return `<div class="stat" data-goto="comida" style="cursor:pointer"><b>${Math.abs(l)}</b><small>${l >= 0 ? 'kcal restantes hoy' : 'kcal pasado hoy'}</small></div>`; })() : ''}
     </div>
+    ${fight && fightStatus(fight).dW <= 14 ? fightCard(fight, { compact: true }) : ''}
+    ${recs.length ? `<h3>Recomendaciones</h3><div class="card">${recsHtml(recs.slice(0, 4))}</div>` : ''}
     <h3>Hoy</h3>
     <div id="hoy-list">${todays.map(s => sessItem(s, { check: true })).join('') || '<div class="empty">Nada para hoy. Tocá + para registrar una sesión.</div>'}</div>
     <h3>Próximas planificadas</h3>
@@ -540,6 +545,10 @@ function aiContext() {
   const next = db.sessions.filter(s => s.status === 'planificada' && s.date >= t).sort(sortSess).slice(0, 4);
   if (next.length) lines.push('Próximos entrenos planificados: ' + next.map(s => `${fmtShort(s.date)}${s.time ? ' ' + s.time : ''} ${typeOf(s.type).name} ${s.duration} min`).join('; ') + '.');
   const ws = db.weights.slice().sort((a, b) => a.date.localeCompare(b.date)).slice(-5);
+  const evs = db.events.filter(e => e.date >= t).sort((a, b) => a.date.localeCompare(b.date)).slice(0, 4);
+  if (evs.length) lines.push('Próximos eventos: ' + evs.map(e => `${fmtShort(e.date)} ${EV_TYPES[e.type].name}${e.title ? ' "' + e.title + '"' : ''}${e.limitKg ? ' (límite ' + e.limitKg + ' kg, pesaje ' + (e.sameDay ? 'el mismo día' : 'el día anterior') + ')' : ''}`).join('; ') + '.');
+  const nf = nextFight();
+  if (nf) { const fs = fightStatus(nf); lines.push(`Pelea en ${fs.dF} días, pesaje en ${fs.dW} días${fs.has ? `; le faltan ${Math.max(0, fs.over)} kg (${Math.max(0, fs.pct).toFixed(1)}%)` : ''}. Fase actual: ${fightPhase(fs, nf)}.${fs.dW <= 7 ? ' Está en FIGHT WEEK: priorizá recomendaciones seguras de corte de peso (bajo residuo, sodio, glucógeno, rehidratación post-pesaje) y nunca diuréticos, laxantes ni deshidratación extrema.' : ''}`); }
   if (ws.length > 1) lines.push('Pesos recientes: ' + ws.map(w => `${fmtShort(w.date)} ${w.kg} kg`).join(', ') + '.');
   return lines.join('\n');
 }
@@ -653,6 +662,228 @@ function renderIA() {
   if (db.chat.length || aiBusy) $('.composer', el).scrollIntoView({ block: 'end' });
 }
 
+// ---------- EVENTOS / FIGHT WEEK ----------
+const EV_TYPES = {
+  pelea: { name: 'Pelea', ic: '🥊' }, torneo: { name: 'Torneo', ic: '🏆' },
+  seminario: { name: 'Seminario', ic: '📚' }, otro: { name: 'Evento', ic: '★' },
+};
+const daysBetween = (a, b) => Math.round((parse(b) - parse(a)) / 864e5);
+const isFight = e => e.type === 'pelea' || e.type === 'torneo';
+const weighDate = e => e.sameDay ? e.date : addDays(e.date, -1);
+const evName = e => e.title || EV_TYPES[e.type]?.name || 'Evento';
+const inDays = n => n === 0 ? 'hoy' : n === 1 ? 'mañana' : `en ${n} días`;
+let calMonth = today().slice(0, 7), calSel = today();
+
+function nextFight() {
+  const t = today();
+  return db.events.filter(e => isFight(e) && e.date >= t).sort((a, b) => a.date.localeCompare(b.date))[0];
+}
+function fightStatus(e) {
+  const t = today(), wd = weighDate(e);
+  const dW = daysBetween(t, wd), dF = daysBetween(t, e.date);
+  const kg = weightOn(t), lim = Number(e.limitKg) || 0;
+  const has = !!(kg && lim);
+  const over = has ? Math.round((kg - lim) * 10) / 10 : 0;
+  const pct = has ? over / lim * 100 : 0;
+  const okPct = e.sameDay ? 1.5 : 3, modPct = e.sameDay ? 3 : 5;
+  const arrive = lim ? Math.round(lim * (1 + okPct / 100) * 10) / 10 : 0;
+  let level = 'ok', rate = 0;
+  if (has && over > 0) {
+    if (dW <= 7) level = pct <= okPct ? 'ok' : pct <= modPct ? 'mod' : 'alto';
+    else {
+      const weeks = (dW - 7) / 7, need = Math.max(0, kg - arrive);
+      rate = need / weeks;
+      const r = rate / kg * 100, ord = ['ok', 'mod', 'alto'];
+      const byRate = need === 0 || r <= 1 ? 'ok' : r <= 1.5 ? 'mod' : 'alto';
+      const byPct = pct <= okPct ? 'ok' : pct <= modPct ? 'mod' : 'alto';
+      level = ord[Math.min(ord.indexOf(byRate), ord.indexOf(byPct))];
+    }
+    if (pct > 8 && dW <= 21) level = 'alto';
+  }
+  return { wd, dW, dF, kg, lim, has, over, pct, okPct, arrive, rate, level };
+}
+const LEVEL_TXT = {
+  ok: ['ok', 'Vas bien: lo que te falta se puede bajar sin deshidratarte.'],
+  mod: ['warn', 'Corte exigente: hacelo con tu entrenador y sin métodos extremos.'],
+  alto: ['bad', 'Corte riesgoso para tu salud y tu rendimiento. Hablalo con tu coach o un médico y considerá subir de categoría o pedir catchweight.'],
+};
+function fightPhase(s, e) {
+  if (s.dF === 0) return 'Día de pelea';
+  if (s.dW === 0) return 'Día del pesaje';
+  if (s.dW === 1) return 'Día previo al pesaje';
+  if (s.dW <= 4) return 'Bajo residuo y sodio';
+  if (s.dW <= 7) return 'Fight week · puesta a punto';
+  return s.dF <= 13 ? 'Campamento · descarga' : 'Campamento';
+}
+function fightRecs(e, s = fightStatus(e)) {
+  const R = [], kg = s.kg || 75, L = (kg * 0.04).toFixed(1);
+  const needCut = s.has && s.over > 0;
+  if (s.dF < 0) return R;
+  if (s.dF === 0) {
+    if (e.sameDay) R.push(['⚖️', 'Pesate al despertar después de ir al baño. Apenas des el peso, tomá 500-750 ml de bebida con electrolitos en sorbos y comé carbohidratos livianos.']);
+    R.push(['🍽', 'Desayuno conocido 3-4 h antes: carbohidrato + algo de proteína (ej: arroz o pan blanco con huevo, avena con banana). Nada nuevo.']);
+    R.push(['🍌', 'Snack chico 60-90 min antes: banana, pan con miel o una barrita que ya conozcas.']);
+    R.push(['💧', 'Sorbos de agua o electrolitos durante el día; no te llenes antes de pelear.']);
+    R.push(['🔥', 'Entrada en calor completa y confiá en tu preparación.']);
+    return R;
+  }
+  if (s.dW === 0) {
+    R.push(['⚖️', 'Pesate al despertar, después de ir al baño, antes de comer o tomar algo.']);
+    R.push(['💧', `Después del pesaje: 1-1,5 L de suero oral o bebida con electrolitos en la primera hora, en sorbos. Después seguí hasta reponer 1,5 L por cada kg que bajaste.`]);
+    R.push(['🍚', `Carbohidratos hasta la pelea: ${Math.round(5 * (s.lim || kg))}-${Math.round(8 * (s.lim || kg))} g repartidos cada 2-3 h (arroz, fideos, papa, pan blanco, banana, miel). Poca fibra y poca grasa.`]);
+    R.push(['🧂', 'Poné sal en las comidas para retener el líquido que tomás.']);
+    R.push(['🚫', 'Nada de atracones ni comidas nuevas: comé de a poco y lo que ya conocés.']);
+    return R;
+  }
+  if (s.dW === 1) {
+    R.push(['🍽', 'Comidas chicas, livianas y de poco volumen (huevos, pollo, arroz blanco, yogur). Evitá fibra y comida pesada.']);
+    if (!needCut) R.push(['💧', `Ya estás en peso: tomá agua normal (~${L} L) y no cortes nada.`]);
+    else if (s.pct <= 1) R.push(['💧', 'Te falta poco: podés tomar menos agua a la tarde y a la noche, en sorbos. Durmiendo se bajan 0,5-1 kg.']);
+    else R.push(['⚠️', `Te faltan ${s.over} kg (${s.pct.toFixed(1)}%). Si hace falta sacar agua (transpirar, baño caliente), hacelo solo con tu coach presente y controlando cómo te sentís. Nunca diuréticos, laxantes ni vómitos.`]);
+    R.push(['🥋', 'Entreno: shadow suelto o drills livianos 15-20 min. Nada que te canse.']);
+    R.push(['⚖️', 'Pesate a la mañana y a la noche para saber cuánto bajás durmiendo.']);
+    return R;
+  }
+  if (s.dW <= 4) {
+    if (needCut && s.pct > 1) R.push(['🥗', 'Dieta de bajo residuo: arroz blanco, pan blanco, pollo, huevos, pescado, yogur. Evitá verduras crudas, legumbres, integrales y frutas con cáscara. Saca 1-2% del peso del intestino.']);
+    if (needCut && s.pct > 2.5) R.push(['🍚', 'Bajá los carbohidratos a ~50 g por día hasta el pesaje: vacía el glucógeno y el agua que retiene.']);
+    R.push(['🧂', 'Sal: no le agregues y evitá fiambres, snacks, salsas y comida procesada.']);
+    R.push(['💧', `Seguí tomando agua normal (~${L} L por día). Cortar el agua desde ahora es peligroso y te hace rendir peor.`]);
+    R.push(['🥋', 'Entreno: 20-30 min suave para mantener timing y velocidad (pads livianos, shadow). Sin sparring.']);
+    return R;
+  }
+  if (s.dW <= 7) {
+    R.push(['🥋', 'Entreno: técnica, pads livianos y shadow, 30-45 min con RPE 6 o menos. El último sparring duro ya quedó atrás.']);
+    R.push(['💧', `Agua normal: ~${L} L por día.`]);
+    R.push(['🍗', `Proteína alta (~${Math.round(kg * 2)} g) y un déficit chico. ${needCut && s.pct > 1 ? 'Empezá a bajar la fibra en la cena.' : 'Comé normal y limpio.'}`]);
+    R.push(['😴', 'Dormí 8 h o más: es lo que más te recupera esta semana.']);
+    R.push(['⚖️', 'Pesate todos los días al despertar para ver la tendencia.']);
+    return R;
+  }
+  if (needCut) R.push(['📉', `Te faltan ${s.over} kg. Llegá a fight week con ${s.arrive} kg o menos bajando ~${s.rate.toFixed(2)} kg por semana con déficit (Comida → ritmo).`]);
+  else if (s.has) R.push(['✅', `Estás ${Math.abs(s.over)} kg abajo del límite: mantené el peso y enfocate en rendir.`]);
+  else if (!s.lim) R.push(['⚖️', 'Cargá el límite de tu categoría en el evento para calcular el corte.']);
+  else R.push(['⚖️', 'Registrá tu peso para calcular cuánto te falta.']);
+  R.push(['🥋', s.dF <= 13 ? 'Descarga: último sparring duro unos 7-10 días antes de la pelea; después bajá el volumen.' : 'Campamento: es momento de sparring, rounds duros y trabajo específico de pelea.']);
+  R.push(['🍗', `Proteína ~${Math.round(kg * 2)} g por día y nada de dietas extremas: el peso se baja de a poco.`]);
+  return R;
+}
+function fightTimeline(e) {
+  const wd = weighDate(e), rows = [];
+  for (let d = addDays(wd, -7); d <= e.date; d = addDays(d, 1)) {
+    const s = { dW: daysBetween(d, wd), dF: daysBetween(d, e.date) };
+    rows.push(`<div class="tl ${d === today() ? 'now' : d < today() ? 'past' : ''}"><span>${fmtShort(d)}</span><b>${fightPhase(s, e)}</b><small>${s.dF === 0 ? '🥊' : s.dW === 0 ? '⚖️' : 'D-' + s.dF}</small></div>`);
+  }
+  return rows.join('');
+}
+function recsHtml(R) { return `<div class="recs">${R.map(([ic, t]) => `<div class="rec"><span>${ic}</span><p>${esc(t)}</p></div>`).join('')}</div>`; }
+function fightCard(e, { compact = false } = {}) {
+  const s = fightStatus(e), [cls, txt] = LEVEL_TXT[s.level];
+  const R = fightRecs(e, s);
+  const week = s.dW <= 7;
+  return `<div class="card fight ${week ? 'week' : ''}">
+    <div class="fight-h"><div><small>${week ? '🔥 FIGHT WEEK' : '🥊 PRÓXIMA PELEA'}</small><b>${esc(evName(e))}</b><span class="muted small">${fmtDay(e.date)}${e.time ? ' · ' + e.time : ''}</span></div>
+      <div class="count"><b>${s.dF}</b><small>${s.dF === 1 ? 'día' : 'días'}</small></div></div>
+    <div class="kc-row"><span>Pesaje</span><span>${s.wd === e.date ? 'mismo día' : fmtShort(s.wd)} (${inDays(s.dW)})</span></div>
+    ${s.lim ? `<div class="kc-row"><span>Límite</span><span>${s.lim} kg</span></div>` : ''}
+    ${s.has && s.dW >= 0 ? `<div class="kc-row"><span>Peso actual</span><span>${s.kg} kg · ${s.over > 0 ? `faltan <b>${s.over} kg</b> (${s.pct.toFixed(1)}%)` : 'en peso ✓'}</span></div>
+      ${s.over > 0 ? `<div class="lvl ${cls}">${txt}</div>` : ''}` : ''}
+    ${compact ? `<h4 class="rec-h">Hoy: ${fightPhase(s, e)}</h4>${recsHtml(R.slice(0, 3))}<button class="btn sm" data-goto="eventos" style="margin-top:8px">Ver plan completo</button>`
+      : `<h4 class="rec-h">Recomendaciones de hoy · ${fightPhase(s, e)}</h4>${recsHtml(R)}
+      ${week || s.dW <= 10 ? `<h4 class="rec-h">Plan de la semana</h4>${fightTimeline(e)}` : `<details style="margin-top:10px"><summary class="muted small">Ver plan de fight week</summary>${fightTimeline(e)}</details>`}
+      <p class="muted small" style="margin-bottom:0">Son pautas generales. Si cortás más de 5% del peso, hacelo con un profesional.</p>`}
+  </div>`;
+}
+
+function generalRecs() {
+  const R = [], t = today();
+  const lastW = db.weights.slice().sort((a, b) => a.date.localeCompare(b.date)).pop();
+  if (!lastW) R.push(['⚖️', 'Registrá tu peso para que te calcule calorías y cortes.']);
+  else if (daysBetween(lastW.date, t) >= 7) R.push(['⚖️', `Hace ${daysBetween(lastW.date, t)} días que no registrás tu peso.`]);
+  const cur = weekStats(weekStart(t)), prev = [1, 2, 3].map(i => weekStats(addDays(weekStart(t), -7 * i)).load).filter(x => x > 0);
+  const avg = prev.length >= 2 ? prev.reduce((a, b) => a + b, 0) / prev.length : 0;
+  if (avg > 0 && cur.load > avg * 1.3) R.push(['📈', `Tu carga de esta semana va ${Math.round((cur.load / avg - 1) * 100)}% arriba de tu promedio: bajá la intensidad o metete un día técnico.`]);
+  const st = streak();
+  if (st >= 6) R.push(['😴', `Llevás ${st} días seguidos entrenando: tomate un día de descanso o movilidad.`]);
+  const last3 = done().sort(sortSess).slice(-3);
+  if (last3.length === 3 && last3.every(s => s.rpe >= 8)) R.push(['🔋', `Tus últimas 3 sesiones fueron muy intensas (RPE ${last3.map(s => s.rpe).join(', ')}): priorizá dormir y una sesión liviana.`]);
+  if (profileOk()) {
+    const B = dayBudget(t), fs = foodsOn(t), k = sum(fs, 'kcal'), p = sum(fs, 'protein'), pt = Math.round(B.kg * 2);
+    if (k > B.target) R.push(['🍽', `Hoy te pasaste ${k - B.target} kcal del objetivo: compensá un poco mañana, sin saltear comidas.`]);
+    else if (new Date().getHours() >= 15 && p < pt * 0.6) R.push(['🍗', `Te faltan ${pt - p} g de proteína hoy: sumá pollo, huevos, atún, carne magra o yogur.`]);
+  } else R.push(['📝', 'Completá tu perfil en Comida para recibir recomendaciones de calorías.']);
+  if (!db.sessions.some(s => s.status === 'planificada' && s.date >= t && s.date <= addDays(t, 7))) R.push(['🗓', 'No tenés entrenos planificados para los próximos 7 días: armá tu semana en Plan.']);
+  const ev = db.events.filter(e => !isFight(e) && e.date >= t && e.date <= addDays(t, 14)).sort((a, b) => a.date.localeCompare(b.date))[0];
+  if (ev) R.push([EV_TYPES[ev.type].ic, `${evName(ev)} ${inDays(daysBetween(t, ev.date))}.`]);
+  return R;
+}
+
+function renderEventos() {
+  const el = $('#view-eventos'), t = today();
+  const [y, m] = calMonth.split('-').map(Number);
+  const last = iso(new Date(y, m, 0));
+  const days = [];
+  for (let d = weekStart(calMonth + '-01'); d <= last || (parse(d).getDay() + 6) % 7 !== 0; d = addDays(d, 1)) days.push(d);
+  const evOn = d => db.events.filter(e => e.date === d);
+  const weighOn = d => db.events.filter(e => isFight(e) && !e.sameDay && weighDate(e) === d);
+  const cell = d => {
+    const ss = db.sessions.filter(s => s.date === d);
+    const ics = evOn(d).map(e => EV_TYPES[e.type].ic).concat(weighOn(d).map(() => '⚖️')).slice(0, 2).join('');
+    return `<button class="cd ${d.slice(0, 7) === calMonth ? '' : 'out'} ${d === t ? 'today' : ''} ${d === calSel ? 'sel' : ''}" data-d="${d}">
+      <span>${parse(d).getDate()}</span><i>${ics}</i><em>${ss.slice(0, 3).map(s => `<u style="background:${typeOf(s.type).color};opacity:${s.status === 'hecha' ? 1 : .45}"></u>`).join('')}</em></button>`;
+  };
+  const selEv = evOn(calSel), selW = weighOn(calSel), selS = db.sessions.filter(s => s.date === calSel).sort(sortSess);
+  const evItem = e => `<div class="sess ev" data-ev="${e.id}"><div class="ev-ic">${EV_TYPES[e.type].ic}</div><div class="info"><div class="t">${esc(evName(e))}</div><div class="m">${esc([EV_TYPES[e.type].name, e.time, e.limitKg ? e.limitKg + ' kg' : '', e.notes].filter(Boolean).join(' · '))}</div></div></div>`;
+  const up = db.events.filter(e => e.date >= t).sort((a, b) => a.date.localeCompare(b.date)).slice(0, 6);
+  const f = nextFight();
+  el.innerHTML = `
+    ${f ? fightCard(f) : `<div class="card"><b>🥊 Fight Week</b><p class="muted small" style="margin-bottom:8px">Cargá tu próxima pelea con la fecha del pesaje y el límite de tu categoría. La última semana te arma el plan día por día con recomendaciones de entreno, comida, agua y sodio.</p><button class="btn primary sm" id="add-fight">+ Cargar pelea</button></div>`}
+    <div class="weekbar"><button class="btn" id="cal-prev">‹</button><div class="lbl">${(m => m[0].toUpperCase() + m.slice(1))(parse(calMonth + '-01').toLocaleDateString('es-AR', { month: 'long', year: 'numeric' }))}</div><button class="btn" id="cal-next">›</button></div>
+    <div class="cal">${['L', 'M', 'M', 'J', 'V', 'S', 'D'].map(d => `<div class="cw">${d}</div>`).join('')}${days.map(cell).join('')}</div>
+    <div class="day-h" style="margin:14px 0 8px"><b style="text-transform:capitalize">${fmtDay(calSel)}</b><span class="list-actions"><button class="btn sm" id="add-ev">+ Evento</button><button class="btn sm" id="add-ss">+ Sesión</button></span></div>
+    ${selEv.map(evItem).join('')}${selW.map(e => `<div class="sess ev" data-ev="${e.id}"><div class="ev-ic">⚖️</div><div class="info"><div class="t">Pesaje · ${esc(evName(e))}</div><div class="m">${e.limitKg ? 'Límite ' + e.limitKg + ' kg' : ''}</div></div></div>`).join('')}
+    ${selS.map(s => sessItem(s, { check: true })).join('')}
+    ${!selEv.length && !selW.length && !selS.length ? '<div class="empty">Nada este día.</div>' : ''}
+    <h3>Próximos eventos</h3>
+    ${up.map(e => `<div class="sess ev" data-ev="${e.id}"><div class="ev-ic">${EV_TYPES[e.type].ic}</div><div class="info"><div class="t">${esc(evName(e))}</div><div class="m">${fmtDay(e.date)}${e.time ? ' · ' + e.time : ''}</div></div><span class="badge plan">${inDays(daysBetween(t, e.date))}</span></div>`).join('') || '<div class="empty">No tenés eventos cargados. Tocá + para agregar uno.</div>'}`;
+  bindSess(el);
+  $$('[data-ev]', el).forEach(x => x.onclick = () => openEvent(db.events.find(e => e.id === x.dataset.ev)));
+  $$('[data-d]', el).forEach(b => b.onclick = () => { calSel = b.dataset.d; calMonth = calSel.slice(0, 7); renderEventos(); });
+  const mv = n => { const d = parse(calMonth + '-01'); d.setMonth(d.getMonth() + n); calMonth = iso(d).slice(0, 7); renderEventos(); };
+  $('#cal-prev').onclick = () => mv(-1); $('#cal-next').onclick = () => mv(1);
+  $('#add-ev').onclick = () => openEvent(null, { date: calSel });
+  $('#add-ss').onclick = () => openSession(null, { date: calSel, status: calSel >= t ? 'planificada' : 'hecha' });
+  $('#add-fight') && ($('#add-fight').onclick = () => openEvent(null, { type: 'pelea', date: calSel > t ? calSel : addDays(t, 28) }));
+}
+
+const dlgE = $('#dlg-event'), formE = $('#form-event');
+let editingEv = null;
+const syncEvForm = () => $('.only-fight', formE).style.display = isFight({ type: formE.type.value }) ? '' : 'none';
+formE.type.onchange = syncEvForm;
+function openEvent(e, opts = {}) {
+  editingEv = e || null;
+  const v = e || { type: opts.type || 'pelea', title: '', date: opts.date || today(), time: '', limitKg: '', sameDay: false, notes: '' };
+  formE.type.value = v.type; formE.title.value = v.title || ''; formE.date.value = v.date; formE.time.value = v.time || '';
+  formE.limitKg.value = v.limitKg || ''; formE.weigh.value = v.sameDay ? 'mismo' : 'antes'; formE.notes.value = v.notes || '';
+  $('#ev-title').textContent = e ? 'Editar evento' : 'Nuevo evento';
+  $('#ev-delete').style.visibility = e ? 'visible' : 'hidden';
+  syncEvForm(); dlgE.showModal();
+}
+formE.onsubmit = ev => {
+  ev.preventDefault();
+  const fight = isFight({ type: formE.type.value });
+  const data = { type: formE.type.value, title: formE.title.value.trim(), date: formE.date.value, time: formE.time.value,
+    limitKg: fight ? Number(formE.limitKg.value) || '' : '', sameDay: fight && formE.weigh.value === 'mismo', notes: formE.notes.value.trim() };
+  if (editingEv) Object.assign(editingEv, data); else db.events.push({ id: uid(), ...data });
+  calSel = data.date; calMonth = data.date.slice(0, 7);
+  save(); dlgE.close(); render(); toast('Evento guardado');
+};
+$('[data-close]', dlgE).onclick = () => dlgE.close();
+$('#ev-delete').onclick = () => {
+  if (!editingEv || !confirm('¿Borrar este evento?')) return;
+  db.events = db.events.filter(e => e !== editingEv); save(); dlgE.close(); render(); toast('Evento borrado');
+};
+
 // ---------- AJUSTES ----------
 function renderAjustes() {
   const el = $('#view-ajustes');
@@ -708,12 +939,12 @@ function renderAjustes() {
       const d = JSON.parse(await f.text());
       if (!Array.isArray(d.sessions)) throw new Error();
       if (!confirm(`Importar ${d.sessions.length} sesiones? Reemplaza los datos actuales.`)) return;
-      db = { types: DEFAULT_TYPES, weights: [], goal: 5, foods: [], profile: {}, chat: [], ...d }; save(); toast('Backup importado'); renderAjustes();
+      db = { types: DEFAULT_TYPES, weights: [], goal: 5, foods: [], profile: {}, chat: [], events: [], ...d }; save(); toast('Backup importado'); renderAjustes();
     } catch { toast('Archivo inválido'); }
   };
   $('#wipe').onclick = () => {
-    if (!confirm('¿Borrar TODAS las sesiones, pesos y comidas? No se puede deshacer.')) return;
-    db = { sessions: [], weights: [], foods: [], chat: [], types: db.types, goal: db.goal, profile: db.profile }; save(); renderAjustes(); toast('Datos borrados');
+    if (!confirm('¿Borrar TODAS las sesiones, pesos, comidas y eventos? No se puede deshacer.')) return;
+    db = { sessions: [], weights: [], foods: [], chat: [], events: [], types: db.types, goal: db.goal, profile: db.profile }; save(); renderAjustes(); toast('Datos borrados');
   };
 }
 
@@ -762,7 +993,7 @@ $('#btn-delete').onclick = () => {
   db.sessions = db.sessions.filter(s => s !== editing);
   save(); dlg.close(); render(); toast('Sesión borrada');
 };
-$('#fab').onclick = () => current === 'comida' ? openFood(null, { date: foodDay }) : openSession(null, current === 'plan' ? { date: today() > planWeek && today() <= addDays(planWeek, 6) ? today() : planWeek, status: 'planificada' } : {});
+$('#fab').onclick = () => current === 'eventos' ? openEvent(null, { date: calSel }) : current === 'comida' ? openFood(null, { date: foodDay }) : openSession(null, current === 'plan' ? { date: today() > planWeek && today() <= addDays(planWeek, 6) ? today() : planWeek, status: 'planificada' } : {});
 
 // ---------- diálogo peso ----------
 const dlgW = $('#dlg-weight'), formW = $('#form-weight');

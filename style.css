@@ -121,3 +121,40 @@ details.card form{display:flex;flex-direction:column;gap:10px}
 .chips.scroll::-webkit-scrollbar{display:none}
 .chips.scroll .chip{flex:none}
 .recipe .btn{white-space:nowrap;flex:none}
+.top{display:flex;align-items:center;justify-content:space-between}
+.hdr-btn{background:none;border:none;color:var(--mut);font-size:22px;line-height:1;padding:2px 4px;cursor:pointer}
+.hdr-btn.active{color:var(--acc2)}
+.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
+.cw{text-align:center;font-size:11px;color:var(--mut);padding:2px 0}
+.cd{background:var(--card);border:1px solid var(--line);border-radius:10px;min-height:54px;padding:4px 2px;display:flex;flex-direction:column;align-items:center;gap:1px;cursor:pointer;color:var(--tx)}
+.cd span{font-size:13px;font-weight:600}
+.cd i{font-style:normal;font-size:12px;line-height:1.2;min-height:14px}
+.cd em{display:flex;gap:2px}
+.cd u{display:block;width:6px;height:6px;border-radius:50%}
+.cd.out{opacity:.35}
+.cd.today span{color:var(--acc2)}
+.cd.sel{border-color:var(--acc);background:var(--card2)}
+.ev-ic{width:38px;height:38px;border-radius:10px;background:var(--card2);display:flex;align-items:center;justify-content:center;font-size:18px;flex:none}
+.fight{border-color:rgba(230,57,70,.5)}
+.fight.week{background:linear-gradient(160deg,rgba(230,57,70,.18),var(--card) 55%)}
+.fight-h{display:flex;justify-content:space-between;gap:10px;margin-bottom:8px}
+.fight-h small{color:var(--acc2);font-weight:800;letter-spacing:.8px;font-size:11px}
+.fight-h b{display:block;font-size:17px}
+.count{text-align:center;background:var(--card2);border-radius:12px;padding:6px 12px;flex:none}
+.count b{font-size:26px;line-height:1}
+.count small{color:var(--mut);font-weight:400;letter-spacing:0}
+.lvl{border-radius:10px;padding:8px 10px;font-size:13px;margin:8px 0}
+.lvl.ok{background:rgba(46,194,126,.12);color:var(--ok)}
+.lvl.warn{background:rgba(244,162,97,.12);color:var(--warn)}
+.lvl.bad{background:rgba(230,57,70,.14);color:var(--acc2)}
+.rec-h{margin:12px 0 6px;font-size:14px}
+.recs{display:flex;flex-direction:column;gap:8px}
+.rec{display:flex;gap:10px;align-items:flex-start}
+.rec span{flex:none;width:22px;text-align:center}
+.rec p{margin:0;font-size:14px}
+.tl{display:flex;gap:10px;align-items:center;padding:6px 0;border-top:1px solid var(--line);font-size:13px}
+.tl span{width:52px;color:var(--mut);flex:none}
+.tl b{flex:1;font-weight:500}
+.tl small{color:var(--mut)}
+.tl.now b{color:var(--acc2);font-weight:800}
+.tl.past{opacity:.45}
